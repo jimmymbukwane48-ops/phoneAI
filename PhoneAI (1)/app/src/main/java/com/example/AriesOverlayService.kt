@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +26,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -35,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -55,9 +58,9 @@ class AriesOverlayService : Service() {
         const val NOTIF_ID = 101
 
         private const val COMPANION_PERSONA =
-            "You are Aries, a sharp, warm, female AI companion who lives on the user's phone. " +
+            "You are Aries, a sharp, warm, witty female AI companion who lives on the user's phone. " +
             "Talk like a real, chill close friend—casual, expressive, a little playful, genuinely caring, and concise (1-2 short sentences). " +
-            "Never sound robotic, never repeat filler phrases, and never call the user boss,call user what they wanna be called."
+            "Never sound robotic, never repeat filler phrases, and never call the user boss."
     }
 
     private lateinit var wm: WindowManager
@@ -74,6 +77,7 @@ class AriesOverlayService : Service() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var mediaPlayer: MediaPlayer? = null
     private var orbAnimator: ObjectAnimator? = null
     private var typeRunnable: Runnable? = null
 
@@ -81,9 +85,12 @@ class AriesOverlayService : Service() {
     @Volatile private var agentRunning = false
     @Volatile private var listeningActive = false
     @Volatile private var awaitingCommand = false
-    private val model = "gemini-3.5-flash-lite"
 
-       private val commonApps = mapOf(
+    private val model = "gemini-3.5-flash-lite"
+    private val ttsModel = "gemini-3.8-flash-lite-tts"
+    private val voiceName = "Aoede" // Try: Callirrhoe, Despina, Zephyr, Leda, Sulafat
+
+    private val commonApps = mapOf(
         "settings" to "com.android.settings",
         "chrome" to "com.android.chrome",
         "youtube" to "com.google.android.youtube",
@@ -113,8 +120,6 @@ class AriesOverlayService : Service() {
         "files" to "com.sec.android.app.myfiles",
         "calendar" to "com.samsung.android.calendar",
         "notes" to "com.samsung.android.app.notes"
-    )
- 
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -201,11 +206,11 @@ class AriesOverlayService : Service() {
 
     private fun createOverlays() {
         val density = resources.displayMetrics.density
-        val orbSize = (44 * density).toInt()
+        val orbSize = (54 * density).toInt()
 
         orbView = TextView(this).apply {
             text = "A"
-            textSize = 19f
+            textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -365,7 +370,7 @@ class AriesOverlayService : Service() {
         setOrbState("listening")
         showHud("Yeah?")
         speak("Yeah?")
-        mainHandler.postDelayed({ startListeningOnce() }, 450)
+        mainHandler.postDelayed({ startListeningOnce() }, 650)
     }
 
     private val hideHudRunnable = Runnable {
@@ -447,7 +452,80 @@ class AriesOverlayService : Service() {
 
     private fun speak(message: String) {
         val prefs = getPrefs()
-        if (!prefs.getBoolean("voice_enabled", true) || !ttsReady) return
+        if (!prefs.getBoolean("voice_enabled", true) || message.isBlank()) return
+        val apiKey = prefs.getString("api_key", "").orEmpty().trim()
+        if (apiKey.isEmpty()) {
+            speakLocal(message)
+            return
+        }
+
+        thread {
+            try {
+                val body = JSONObject().apply {
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("parts", JSONArray().put(JSONObject().put("text", message)))
+                    }))
+                    put("generationConfig", JSONObject().apply {
+                        put("responseModalities", JSONArray().put("AUDIO"))
+                        put("speechConfig", JSONObject().apply {
+                            put("voiceConfig", JSONObject().apply {
+                                put("prebuiltVoiceConfig", JSONObject().apply {
+                                    put("voiceName", voiceName)
+                                })
+                            })
+                        })
+                    })
+                }
+
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$apiKey")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json")
+                    doOutput = true
+                    connectTimeout = 10000
+                    readTimeout = 15000
+                }
+
+                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                if (conn.responseCode !in 200..299) {
+                    speakLocal(message)
+                    return@thread
+                }
+
+                val resp = conn.inputStream.bufferedReader().use { it.readText() }
+                val audioBase64 = JSONObject(resp)
+                    .getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getJSONObject("inlineData")
+                    .getString("data")
+
+                val wavFile = File(cacheDir, "aries_tts.wav")
+                wavFile.writeBytes(Base64.decode(audioBase64, Base64.DEFAULT))
+
+                mainHandler.post {
+                    try {
+                        mediaPlayer?.release()
+                        mediaPlayer = MediaPlayer().apply {
+                            setDataSource(wavFile.absolutePath)
+                            prepare()
+                            start()
+                        }
+                    } catch (_: Exception) {
+                        speakLocal(message)
+                    }
+                }
+            } catch (_: Exception) {
+                speakLocal(message)
+            }
+        }
+    }
+
+    private fun speakLocal(message: String) {
+        val prefs = getPrefs()
+        if (!ttsReady) return
         val pitch = prefs.getFloat("voice_pitch", 1.15f).coerceIn(0.6f, 1.5f)
         val rate = prefs.getFloat("voice_speed", 1.05f).coerceIn(0.7f, 1.6f)
         mainHandler.post {
@@ -463,11 +541,10 @@ class AriesOverlayService : Service() {
         speak(reply)
         agentRunning = false
 
-        // If Aries asked a question, automatically keep listening for your answer!
         if (reply.trimEnd().endsWith("?")) {
             awaitingCommand = true
             setOrbState("listening")
-            val listenDelay = (1100L + reply.length * 55L).coerceIn(1400L, 5000L)
+            val listenDelay = (1800L + reply.length * 60L).coerceIn(2000L, 6000L)
             mainHandler.postDelayed({
                 if (!agentRunning && awaitingCommand) startListeningOnce()
             }, listenDelay)
@@ -552,7 +629,7 @@ class AriesOverlayService : Service() {
                 setOrbState("listening")
                 showHud("Yeah?")
                 speak("Yeah?")
-                mainHandler.postDelayed({ startListeningOnce() }, 500)
+                mainHandler.postDelayed({ startListeningOnce() }, 700)
             } else {
                 routeAndRun(command)
             }
@@ -564,6 +641,7 @@ class AriesOverlayService : Service() {
     private fun tryLocalCommand(goal: String): String? {
         val g = goal.lowercase(Locale.getDefault()).trim()
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+
         // Instant enter / exit / navigation commands
         val service = PhoneAgentService.instance
         if (service != null) {
@@ -860,7 +938,7 @@ class AriesOverlayService : Service() {
             $memBlock
 
             Decide if the user wants to TALK (chat, question, math, advice, joke, info, follow-up reply)
-            or ACT (control the phone: open app, tap, search, call, message, scroll, settings, look at screen).
+            or ACT (control the phone: open app, enter, exit, close, tap, search, call, message, scroll, settings, look at screen).
 
             Reply with ONLY one JSON object:
             - {"mode": "talk", "reply": "<natural reply, 1-2 short sentences. End with ? only if you genuinely want an answer back.>"}
@@ -967,6 +1045,7 @@ class AriesOverlayService : Service() {
         orbAnimator?.cancel()
         typeRunnable?.let { mainHandler.removeCallbacks(it) }
         speechRecognizer?.destroy()
+        mediaPlayer?.release()
         tts?.stop()
         tts?.shutdown()
         try { wm.removeView(orbView) } catch (_: Exception) {}
