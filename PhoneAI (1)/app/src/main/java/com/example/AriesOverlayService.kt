@@ -66,6 +66,8 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         const val NOTIF_ID = 101
         const val ACTION_RUN_COMMAND = "com.example.phoneai2.RUN_COMMAND"
         const val EXTRA_COMMAND = "command"
+        const val ACTION_SPEAK_TEXT = "com.example.phoneai2.SPEAK_TEXT"
+        const val EXTRA_SPEAK_TEXT = "speak_text"
 
         private const val TEXT_MODEL = "gemini-3.5-flash-lite"
         private const val TTS_MODEL = "gemini-3.8-flash-lite-tts"
@@ -127,28 +129,18 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_RUN_COMMAND) {
+             if (intent?.action == ACTION_RUN_COMMAND) {
             val cmd = intent.getStringExtra(EXTRA_COMMAND)?.trim()
             if (!cmd.isNullOrEmpty()) {
                 handleUserText(cmd)
             }
+        } else if (intent?.action == ACTION_SPEAK_TEXT && !isBusy) {
+            val msg = intent.getStringExtra(EXTRA_SPEAK_TEXT)?.trim()
+            if (!msg.isNullOrEmpty()) {
+                speakAndMaybeListen(msg, listenAfter = false)
+            }
         }
-        return START_STICKY
-    }
-
-    override fun onDestroy() {
-        isRunning = false
-        stopRequested = true
-        main.removeCallbacksAndMessages(null)
-        orbAnimator?.cancel()
-        try { recognizer?.destroy() } catch (_: Exception) {}
-        try { mediaPlayer?.release() } catch (_: Exception) {}
-        try { tts?.shutdown() } catch (_: Exception) {}
-        try { orbView?.let { wm.removeView(it) } } catch (_: Exception) {}
-        try { hudView?.let { wm.removeView(it) } } catch (_: Exception) {}
-        hideConfirm()
-        super.onDestroy()
-    }
+   
 
     override fun onBind(intent: Intent?): IBinder? = null
 
