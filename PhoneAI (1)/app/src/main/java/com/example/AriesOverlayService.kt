@@ -1243,7 +1243,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         return "Hit my step limit before finishing."
     }
 
-    private fun askAction(
+       private fun askAction(
         apiKey: String,
         goal: String,
         screenText: String,
@@ -1278,4 +1278,80 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             - {"action":"long_press","id":3}
             - {"action":"tap_xy","x_pct":50,"y_pct":50}
             - {"action":"long_press_xy","x_pct":50,"y_pct":50}
-            - {"action":"type","id":4,"
+            - {"action":"type","id":4,"text":"hello"}
+            - {"action":"press_enter"}
+            - {"action":"scroll","direction":"up"|"down"|"left"|"right"}
+            - {"action":"back"} | {"action":"home"} | {"action":"recents"} | {"action":"notifications"} | {"action":"quick_settings"} | {"action":"wait"}
+            - {"action":"confirm","prompt":"Send this message?"}   (ONLY for deleting items or sending messages; NEVER for calls)
+            - {"action":"done","say":"Short casual confirmation"}
+            - {"action":"fail","say":"Short reason"}
+
+            If a previous step returned false or NOT FOUND, try a different element, scroll, or use tap_xy from the screenshot.
+        """.trimIndent()
+
+        val raw = callGemini(apiKey, prompt, screenshotB64)
+        return parseJson(raw)
+    }
+
+    private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (!imageB64.isNullOrEmpty()) {
+            parts.put(JSONObject().apply {
+                put("inlineData", JSONObject().apply {
+                    put("mimeType", "image/jpeg")
+                    put("data", imageB64)
+                })
+            })
+        }
+
+        val body = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put("generationConfig", JSONObject().put("temperature", 0.2))
+        }
+
+        var lastCode = 0
+        for (attempt in 1..3) {
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            lastCode = conn.responseCode
+            val stream = if (lastCode in 200..299) conn.inputStream else conn.errorStream
+            val resp = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+            if (lastCode in 200..299) {
+                val json = JSONObject(resp)
+                return json.getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+            }
+            if (lastCode == 429 && attempt < 3) {
+                showActionTag("cooling down...")
+                Thread.sleep(4000L * attempt)
+                continue
+            }
+            break
+        }
+        throw RuntimeException("API $lastCode")
+    }
+
+    private fun parseJson(raw: String): JSONObject? {
+        return try {
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            if (start == -1 || end <= start) return null
+            JSONObject(raw.substring(start, end + 1))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}
