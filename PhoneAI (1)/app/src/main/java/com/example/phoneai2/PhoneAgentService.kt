@@ -48,19 +48,19 @@ class PhoneAgentService : AccessibilityService() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
-        clearCache()
+        clearElementCache()
         shotExecutor.shutdownNow()
         super.onDestroy()
     }
 
-    private fun clearCache() {
+    private fun clearElementCache() {
         elements.clear()
         nodeMap.clear()
     }
 
     fun readScreen(): String {
         val root = rootInActiveWindow ?: return "(no active window)"
-        clearCache()
+        clearElementCache()
 
         val lines = ArrayList<String>()
         var nextId = 1
