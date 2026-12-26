@@ -45,7 +45,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(28), dp(20), dp(36))
         }
 
-        // Title
         root.addView(TextView(this).apply {
             text = "Aries"
             textSize = 30f
@@ -59,7 +58,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(2), 0, dp(14))
         })
 
-        // Status pill
         statusText = TextView(this).apply {
             text = "Status: checking..."
             textSize = 13f
@@ -69,7 +67,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(statusText, matchMarginBottom(16))
 
-        // API Key Card
         val keyCard = makeCard()
         keyCard.addView(sectionLabel("Gemini API Key"))
         val apiInput = EditText(this).apply {
@@ -90,14 +87,13 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(keyCard, matchMarginBottom(14))
 
-        // Setup Permissions Card
         val setupCard = makeCard()
         setupCard.addView(sectionLabel("Permissions & Setup"))
         setupCard.addView(makeButton("1. Enable Accessibility", "#313244", "#CDD6F4") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }, matchMarginBottom(8))
         setupCard.addView(makeButton("2. Allow Draw Over Apps", "#313244", "#CDD6F4") {
-            val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:\$packageName"))
+            val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             startActivity(i)
         }, matchMarginBottom(8))
         setupCard.addView(makeButton("3. Allow Microphone & Calling", "#313244", "#CDD6F4") {
@@ -109,7 +105,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(setupCard, matchMarginBottom(14))
 
-        // Controls / Toggles Card
         val toggleCard = makeCard()
         toggleCard.addView(sectionLabel("Aries Settings"))
         toggleCard.addView(makeSwitchRow("Voice Replies (Aoede + fallback)", "voice_enabled", true))
@@ -117,7 +112,6 @@ class MainActivity : AppCompatActivity() {
         toggleCard.addView(makeSwitchRow("Idle Wake Word (\"Aries\")", "idle_listen", true))
         root.addView(toggleCard, matchMarginBottom(14))
 
-        // Local Fallback Voice Sliders
         val voiceCard = makeCard()
         voiceCard.addView(sectionLabel("Fallback Local Voice"))
         voiceCard.addView(TextView(this).apply {
@@ -130,14 +124,11 @@ class MainActivity : AppCompatActivity() {
         voiceCard.addView(makeSliderRow("Speed", "voice_speed", 1.05f, 0.7f, 1.5f))
         root.addView(voiceCard, matchMarginBottom(14))
 
-        // Start / Stop Row
         val startStopRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val startBtn = makeButton("Start Aries", "#A6E3A1", "#11111B") {
-            startAries()
-        }
+        val startBtn = makeButton("Start Aries", "#A6E3A1", "#11111B") { startAries() }
         val stopBtn = makeButton("Stop Aries", "#F38BA8", "#11111B") {
             stopService(Intent(this, AriesOverlayService::class.java))
             toast("Aries stopped")
@@ -151,7 +142,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(startStopRow, matchMarginBottom(14))
 
-        // Quick Command Card
         val cmdCard = makeCard()
         cmdCard.addView(sectionLabel("Quick Command"))
         val cmdInput = EditText(this).apply {
@@ -178,7 +168,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(cmdCard, matchMarginBottom(14))
 
-        // Memories Card
         val memCard = makeCard()
         memCard.addView(sectionLabel("Long-Term Memory"))
         memoryText = TextView(this).apply {
@@ -209,7 +198,7 @@ class MainActivity : AppCompatActivity() {
     private fun startAries() {
         if (!Settings.canDrawOverlays(this)) {
             toast("Allow Draw Over Apps first")
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:\$packageName")))
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -217,8 +206,7 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 42)
             return
         }
-        val i = Intent(this, AriesOverlayService::class.java)
-        ContextCompat.startForegroundService(this, i)
+        ContextCompat.startForegroundService(this, Intent(this, AriesOverlayService::class.java))
         toast("Aries started")
         refreshStatus()
     }
@@ -232,7 +220,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText.text =
             "Running: ${yn(running)}  •  Key: ${yn(key)}\n" +
-            "Accessibility: \${yn(acc)}  •  Overlay: ${yn(overlay)}  •  Mic: ${yn(mic)}"
+            "Accessibility: ${yn(acc)}  •  Overlay: ${yn(overlay)}  •  Mic: ${yn(mic)}"
     }
 
     private fun refreshMemories() {
@@ -302,10 +290,36 @@ class MainActivity : AppCompatActivity() {
         }
         val current = prefs.getFloat(prefKey, defaultValue)
         val tv = TextView(this).apply {
-            text = "$label:${"%.2f".format(current)}x"
+            text = "$label: ${"%.2f".format(current)}x"
             textSize = 13f
             setTextColor(Color.parseColor("#BAC2DE"))
         }
         val sb = SeekBar(this).apply {
             max = 100
-            progress = (((current - minVal) / (maxVal - minVal)) * 100f).toInt().coerce
+            progress = (((current - minVal) / (maxVal - minVal)) * 100f).toInt().coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val v = minVal + (maxVal - minVal) * (progress / 100f)
+                    tv.text = "$label: ${"%.2f".format(v)}x"
+                    if (fromUser) prefs.edit().putFloat(prefKey, v).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        wrap.addView(tv)
+        wrap.addView(sb)
+        return wrap
+    }
+
+    private fun matchMarginBottom(dpBottom: Int): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(dpBottom)
+        }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}
