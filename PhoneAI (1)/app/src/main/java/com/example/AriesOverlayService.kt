@@ -189,10 +189,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {}
     }
 
-    // ---------------------------------------------------------
-    // Notification & Floating UI
-    // ---------------------------------------------------------
-
     private fun createNotificationChannel() {
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val ch = NotificationChannel(CHANNEL_ID, "Aries Overlay", NotificationManager.IMPORTANCE_LOW)
@@ -449,10 +445,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    // ---------------------------------------------------------
-    // Speech Recognition (Wake Word + Command)
-    // ---------------------------------------------------------
-
     private fun setupRecognizer() {
         main.post {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) return@post
@@ -551,10 +543,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             isListening = false
         }
     }
-
-    // ---------------------------------------------------------
-    // Voice Output (Gemini Aoede Neural TTS + Local Fallback)
-    // ---------------------------------------------------------
 
     private fun speakAndMaybeListen(text: String, listenAfter: Boolean = false) {
         val autoListen = listenAfter || text.trim().endsWith("?")
@@ -664,10 +652,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    // ---------------------------------------------------------
-    // Main Command Handler + Instant Local Shortcuts
-    // ---------------------------------------------------------
-
     private fun handleUserText(raw: String) {
         val text = raw.trim()
         if (text.isEmpty()) return
@@ -677,11 +661,9 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
 
         Thread {
             try {
-                // Memory commands
                 val lower = text.lowercase(Locale.US)
                 if (lower.startsWith("remember ")) {
-                    val fact = text.substring(9).trim()
-                    saveMemory(fact)
+                    saveMemory(text.substring(9).trim())
                     finishWithReply("Got it, I'll remember that.")
                     return@Thread
                 }
@@ -691,7 +673,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     return@Thread
                 }
 
-                // Routines
                 if (lower.contains("lock in") || lower.contains("focus mode")) {
                     setVolumeQuiet(true)
                     toggleFlashlight(false)
@@ -706,7 +687,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     return@Thread
                 }
 
-                // Instant local commands
                 if (tryInstantLocal(text, lower)) {
                     isBusy = false
                     setOrbState("idle")
@@ -714,7 +694,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     return@Thread
                 }
 
-                // Talk + Act via Gemini
                 val apiKey = prefs.getString("api_key", "")?.trim().orEmpty()
                 if (apiKey.isEmpty()) {
                     finishWithReply("Add your Gemini API key first in the Aries app.")
@@ -731,12 +710,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     return@Thread
                 }
 
-                // Quick acknowledgement then execute silently & fast
-                if (reply.isNotEmpty()) {
-                    speakAndMaybeListen(reply, listenAfter = false)
-                } else {
-                    speakAndMaybeListen("Okay.", listenAfter = false)
-                }
+                speakAndMaybeListen(if (reply.isNotEmpty()) reply else "Okay.", listenAfter = false)
 
                 val resultMsg = runPhoneLoop(apiKey, text)
                 addChat("User: $text", "Aries: $resultMsg")
@@ -866,10 +840,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             torchOn = on
         } catch (_: Exception) {}
     }
-
-    // ---------------------------------------------------------
-    // Universal App Finder + Direct Intents
-    // ---------------------------------------------------------
 
     private fun findAppIntent(rawName: String): Intent? {
         val q = rawName.trim().lowercase(Locale.US)
@@ -1016,10 +986,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    // ---------------------------------------------------------
-    // Gemini Talk + Act Router & Full-Phone Agent Loop (25 Steps)
-    // ---------------------------------------------------------
-
     private fun routeTalkOrAct(apiKey: String, userText: String): JSONObject {
         val memories = prefs.getString("memories", "").orEmpty()
         val chatContext = recentChat.joinToString("\n")
@@ -1053,7 +1019,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
 
             val screenText = agent.readScreen()
             val elementCount = Regex("\\[\\d+\\]").findAll(screenText).count()
-            val needVision = visionEnabled && (elementCount < 3 || userMentionsVisual || step == 1 && elementCount == 0)
+            val needVision = visionEnabled && (elementCount < 3 || userMentionsVisual || (step == 1 && elementCount == 0))
             val screenshotB64 = if (needVision) agent.captureScreenshotBase64() else null
 
             val action = askAction(apiKey, goal, screenText, history, screenshotB64)
@@ -1065,7 +1031,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                 "fail" -> return action.optString("say", "Couldn't finish that.")
                 "confirm" -> {
                     val prompt = action.optString("prompt", "Are you sure?")
-                    // Never confirm phone calls
                     if (prompt.contains("call", ignoreCase = true) || prompt.contains("dial", ignoreCase = true)) {
                         history.add("Step $step: confirm skipped for phone call")
                     } else {
@@ -1353,7 +1318,5 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
-    }
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
