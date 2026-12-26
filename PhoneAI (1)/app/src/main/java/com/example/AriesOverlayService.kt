@@ -1,5 +1,8 @@
 package com.example.phoneai2
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +13,9 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -20,16 +26,23 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -45,13 +58,19 @@ class AriesOverlayService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var orbView: TextView
     private lateinit var centerHud: TextView
+    private lateinit var confirmRow: LinearLayout
+    private lateinit var confirmYesBtn: Button
+    private lateinit var confirmNoBtn: Button
     private lateinit var orbParams: WindowManager.LayoutParams
     private lateinit var hudParams: WindowManager.LayoutParams
+    private lateinit var confirmParams: WindowManager.LayoutParams
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var orbAnimator: ObjectAnimator? = null
+    private var typeRunnable: Runnable? = null
 
     private val recentChat = mutableListOf<String>()
     @Volatile private var agentRunning = false
@@ -86,6 +105,7 @@ class AriesOverlayService : Service() {
         startForegroundNotification()
         initTts()
         createOverlays()
+        setOrbState("idle")
         startIdleLoopIfEnabled()
     }
 
@@ -98,7 +118,8 @@ class AriesOverlayService : Service() {
             }
             "STOP" -> {
                 agentRunning = false
-                showHud("Stopped.", autoHideMs = 1000)
+                setOrbState("idle")
+                showHud("*stopped*", italic = true, autoHideMs = 1000)
                 speak("Stopped.")
             }
             "REFRESH" -> {
@@ -207,23 +228,20 @@ class AriesOverlayService : Service() {
             }
         }
 
+        // Frameless center-screen floating text with crisp drop shadow
         centerHud = TextView(this).apply {
             text = ""
-            textSize = 16f
+            textSize = 20f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             alpha = 0f
             visibility = View.GONE
-            setPadding((22 * density).toInt(), (14 * density).toInt(), (22 * density).toInt(), (14 * density).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 26 * density
-                setColor(Color.parseColor("#E60F1117"))
-                setStroke((1.5f * density).toInt(), getAccentColor())
-            }
+            setShadowLayer(16f, 0f, 3f, Color.BLACK)
+            setPadding((16 * density).toInt(), (8 * density).toInt(), (16 * density).toInt(), (8 * density).toInt())
         }
 
         hudParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.84).toInt(),
+            (resources.displayMetrics.widthPixels * 0.88).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
@@ -232,68 +250,178 @@ class AriesOverlayService : Service() {
             gravity = Gravity.CENTER
         }
 
+        // Tap-to-confirm row (shown right below center text before sensitive actions)
+        confirmRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        confirmYesBtn = Button(this).apply {
+            text = "Yes"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 20 * density
+                setColor(Color.parseColor("#10B981"))
+            }
+        }
+        confirmNoBtn = Button(this).apply {
+            text = "No"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 20 * density
+                setColor(Color.parseColor("#EF4444"))
+            }
+        }
+        val btnParams = LinearLayout.LayoutParams((96 * density).toInt(), (42 * density).toInt()).apply {
+            setMargins((8 * density).toInt(), 0, (8 * density).toInt(), 0)
+        }
+        confirmRow.addView(confirmYesBtn, btnParams)
+        confirmRow.addView(confirmNoBtn, btnParams)
+
+        confirmParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            y = (72 * density).toInt()
+        }
+
         wm.addView(orbView, orbParams)
         wm.addView(centerHud, hudParams)
+        wm.addView(confirmRow, confirmParams)
+    }
+
+    private fun setOrbState(state: String) {
+        mainHandler.post {
+            orbAnimator?.cancel()
+            val (scaleMax, duration, strokeWidth) = when (state) {
+                "listening" -> Triple(1.18f, 550L, 4f)
+                "thinking" -> Triple(1.10f, 380L, 3.5f)
+                else -> Triple(1.06f, 1800L, 2.5f)
+            }
+            val density = resources.displayMetrics.density
+            (orbView.background as? GradientDrawable)?.setStroke((strokeWidth * density).toInt(), getAccentColor())
+            val sx = PropertyValuesHolder.ofFloat("scaleX", 1f, scaleMax)
+            val sy = PropertyValuesHolder.ofFloat("scaleY", 1f, scaleMax)
+            orbAnimator = ObjectAnimator.ofPropertyValuesHolder(orbView, sx, sy).apply {
+                this.duration = duration
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                start()
+            }
+        }
     }
 
     private fun applyTheme() {
         mainHandler.post {
             val density = resources.displayMetrics.density
-            val accent = getAccentColor()
-            (orbView.background as? GradientDrawable)?.setStroke((2.5f * density).toInt(), accent)
-            (centerHud.background as? GradientDrawable)?.setStroke((1.5f * density).toInt(), accent)
+            (orbView.background as? GradientDrawable)?.setStroke((2.5f * density).toInt(), getAccentColor())
         }
     }
 
     private fun onOrbTapped() {
         if (agentRunning) {
             agentRunning = false
-            showHud("Stopped.", autoHideMs = 900)
+            setOrbState("idle")
+            showHud("*stopped*", italic = true, autoHideMs = 900)
             speak("Stopped.")
             return
         }
         awaitingCommand = true
+        setOrbState("listening")
         showHud("Yeah?")
         speak("Yeah?")
         mainHandler.postDelayed({ startListeningOnce() }, 450)
     }
 
     private val hideHudRunnable = Runnable {
-        centerHud.animate().alpha(0f).setDuration(220).withEndAction {
+        centerHud.animate().alpha(0f).setDuration(250).withEndAction {
             centerHud.visibility = View.GONE
+            centerHud.text = ""
         }.start()
     }
 
-    private fun showHud(text: String, autoHideMs: Long = 0L) {
+    private fun showHud(text: String, italic: Boolean = false, typewriter: Boolean = true, autoHideMs: Long = 0L) {
         mainHandler.post {
             mainHandler.removeCallbacks(hideHudRunnable)
-            centerHud.text = text
+            typeRunnable?.let { mainHandler.removeCallbacks(it) }
+
+            centerHud.setTypeface(null, if (italic) Typeface.ITALIC else Typeface.BOLD)
             centerHud.visibility = View.VISIBLE
-            centerHud.animate().alpha(1f).setDuration(150).start()
-            if (autoHideMs > 0L) {
-                mainHandler.postDelayed(hideHudRunnable, autoHideMs)
+            centerHud.alpha = 1f
+
+            if (!typewriter || text.length <= 2) {
+                centerHud.text = text
+                if (autoHideMs > 0L) mainHandler.postDelayed(hideHudRunnable, autoHideMs)
+                return@post
             }
+
+            centerHud.text = ""
+            var i = 0
+            val runner = object : Runnable {
+                override fun run() {
+                    if (i <= text.length) {
+                        centerHud.text = text.substring(0, i)
+                        i++
+                        mainHandler.postDelayed(this, 26L)
+                    } else if (autoHideMs > 0L) {
+                        mainHandler.postDelayed(hideHudRunnable, autoHideMs)
+                    }
+                }
+            }
+            typeRunnable = runner
+            mainHandler.post(runner)
         }
     }
 
     private fun hideHudNow() {
         mainHandler.post {
             mainHandler.removeCallbacks(hideHudRunnable)
+            typeRunnable?.let { mainHandler.removeCallbacks(it) }
             centerHud.visibility = View.GONE
             centerHud.alpha = 0f
+            centerHud.text = ""
         }
     }
 
-    private fun setOrbVisible(visible: Boolean) {
+    private fun askUserConfirm(prompt: String): Boolean {
+        val latch = CountDownLatch(1)
+        var approved = false
+        showHud(prompt, typewriter = true)
+        speak(prompt)
         mainHandler.post {
-            orbView.visibility = if (visible) View.VISIBLE else View.GONE
+            confirmRow.visibility = View.VISIBLE
+            confirmYesBtn.setOnClickListener {
+                approved = true
+                confirmRow.visibility = View.GONE
+                latch.countDown()
+            }
+            confirmNoBtn.setOnClickListener {
+                approved = false
+                confirmRow.visibility = View.GONE
+                latch.countDown()
+            }
         }
+        latch.await(20, TimeUnit.SECONDS)
+        mainHandler.post { confirmRow.visibility = View.GONE }
+        return approved
+    }
+
+    private fun setOrbVisible(visible: Boolean) {
+        mainHandler.post { orbView.visibility = if (visible) View.VISIBLE else View.GONE }
     }
 
     private fun speak(message: String) {
         val prefs = getPrefs()
         if (!prefs.getBoolean("voice_enabled", true) || !ttsReady) return
+        val pitch = prefs.getFloat("voice_pitch", 1.0f).coerceIn(0.6f, 1.5f)
+        val rate = prefs.getFloat("voice_speed", 1.05f).coerceIn(0.7f, 1.6f)
         mainHandler.post {
+            tts?.setPitch(pitch)
+            tts?.setSpeechRate(rate)
             tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aries_${System.currentTimeMillis()}")
         }
     }
@@ -311,9 +439,7 @@ class AriesOverlayService : Service() {
                 speechRecognizer?.destroy()
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                     setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {
-                            listeningActive = true
-                        }
+                        override fun onReadyForSpeech(params: Bundle?) { listeningActive = true }
                         override fun onBeginningOfSpeech() {}
                         override fun onRmsChanged(rmsdB: Float) {}
                         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -322,6 +448,7 @@ class AriesOverlayService : Service() {
                             listeningActive = false
                             if (awaitingCommand) {
                                 awaitingCommand = false
+                                setOrbState("idle")
                                 hideHudNow()
                             }
                             startIdleLoopIfEnabled()
@@ -352,6 +479,7 @@ class AriesOverlayService : Service() {
 
     private fun handleSpoken(raw: String) {
         if (raw.isEmpty()) {
+            setOrbState("idle")
             startIdleLoopIfEnabled()
             return
         }
@@ -370,6 +498,7 @@ class AriesOverlayService : Service() {
             val command = lower.substring(match.range.last + 1).trim()
             if (command.isEmpty()) {
                 awaitingCommand = true
+                setOrbState("listening")
                 showHud("Yeah?")
                 speak("Yeah?")
                 mainHandler.postDelayed({ startListeningOnce() }, 500)
@@ -381,6 +510,110 @@ class AriesOverlayService : Service() {
         }
     }
 
+    private fun tryLocalCommand(goal: String): String? {
+        val g = goal.lowercase(Locale.getDefault()).trim()
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+
+        // Long-term memory commands
+        if (g.startsWith("remember that ") || g.startsWith("remember ")) {
+            val note = goal.replaceFirst(Regex("(?i)^remember( that)?\\s+"), "").trim()
+            if (note.isNotEmpty()) {
+                val existing = getPrefs().getString("memories", "").orEmpty()
+                val updated = if (existing.isEmpty()) "- $note" else "$existing\n- $note"
+                getPrefs().edit().putString("memories", updated).apply()
+                return "Got it, I'll remember that."
+            }
+        }
+        if (g.contains("forget everything") || g.contains("clear memories") || g.contains("clear memory")) {
+            getPrefs().edit().putString("memories", "").apply()
+            return "Memories cleared."
+        }
+
+        // Routines
+        if (g == "lock in" || g == "focus mode") {
+            packageManager.getLaunchIntentForPackage("com.spotify.music")?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(it)
+            }
+            return "*locking in*"
+        }
+        if (g == "wind down" || g == "sleep mode") {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, 2, 0)
+            packageManager.getLaunchIntentForPackage("com.sec.android.app.clockpackage")?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(it)
+            }
+            return "*winding down*"
+        }
+
+        // Battery, time, date
+        if (g.contains("battery")) {
+            val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            return "Battery is at $pct%."
+        }
+        if (g.contains("what time") || g == "time") {
+            return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+        }
+        if (g.contains("what date") || g.contains("what day") || g == "date") {
+            return SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+        }
+
+        // Flashlight
+        if (g.contains("flashlight on") || g.contains("torch on") || g == "light on") {
+            return setTorch(true)
+        }
+        if (g.contains("flashlight off") || g.contains("torch off") || g == "light off") {
+            return setTorch(false)
+        }
+
+        // Volume
+        if (g.contains("volume up") || g.contains("louder")) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            return "*volume up*"
+        }
+        if (g.contains("volume down") || g.contains("quieter")) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            return "*volume down*"
+        }
+        if (g.contains("mute") && !g.contains("unmute")) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+            return "*muted*"
+        }
+
+        // Media controls
+        if (g.contains("pause") || g.contains("resume") || g.contains("play song") || g.contains("play music")) {
+            sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            return "*media toggled*"
+        }
+        if (g.contains("next song") || g.contains("skip")) {
+            sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_NEXT)
+            return "*skipped*"
+        }
+        if (g.contains("previous song") || g.contains("last song")) {
+            sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            return "*previous track*"
+        }
+
+        return null
+    }
+
+    private fun setTorch(on: Boolean): String {
+        return try {
+            val cm = getSystemService(CAMERA_SERVICE) as CameraManager
+            val id = cm.cameraIdList.firstOrNull() ?: return "No flashlight found."
+            cm.setTorchMode(id, on)
+            if (on) "*flashlight on*" else "*flashlight off*"
+        } catch (_: Exception) {
+            "Couldn't toggle flashlight."
+        }
+    }
+
+    private fun sendMediaKey(audio: AudioManager, keyCode: Int) {
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
     private fun wantsVision(goal: String, elementCount: Int): Boolean {
         val g = goal.lowercase(Locale.getDefault())
         val visualCue = g.contains("look") || g.contains("see") || g.contains("screen") ||
@@ -390,6 +623,18 @@ class AriesOverlayService : Service() {
 
     private fun routeAndRun(goal: String) {
         if (agentRunning) return
+
+        // Instant 0.05s local command check (no API call!)
+        val localReply = tryLocalCommand(goal)
+        if (localReply != null) {
+            val isTag = localReply.startsWith("*") && localReply.endsWith("*")
+            showHud(localReply, italic = isTag, autoHideMs = 2200)
+            if (!isTag) speak(localReply)
+            setOrbState("idle")
+            startIdleLoopIfEnabled()
+            return
+        }
+
         val prefs = getPrefs()
         val apiKey = prefs.getString("api_key", "").orEmpty().trim()
         if (apiKey.isEmpty()) {
@@ -398,18 +643,21 @@ class AriesOverlayService : Service() {
         }
 
         agentRunning = true
+        setOrbState("thinking")
         val personality = prefs.getString(
             "personality_prompt",
             "Be cool, sharp, concise, and natural. Never call the user boss."
         ).orEmpty()
+        val memories = prefs.getString("memories", "").orEmpty()
 
         thread {
             val route = try {
-                askRouter(apiKey, personality, goal)
+                askRouter(apiKey, personality, memories, goal)
             } catch (_: Exception) {
                 showHud("Something went wrong.", autoHideMs = 2000)
                 speak("Something went wrong.")
                 agentRunning = false
+                setOrbState("idle")
                 startIdleLoopIfEnabled()
                 return@thread
             }
@@ -418,23 +666,22 @@ class AriesOverlayService : Service() {
                 val reply = route.optString("reply", "Done.").trim()
                 recentChat.add("User: $goal")
                 recentChat.add("Aries: $reply")
-                if (recentChat.size > 12) {
-                    repeat(2) { recentChat.removeAt(0) }
-                }
-                val readMs = (2500L + reply.length * 45L).coerceIn(2800L, 9000L)
+                if (recentChat.size > 12) repeat(2) { recentChat.removeAt(0) }
+                val readMs = (2400L + reply.length * 45L).coerceIn(2800L, 9000L)
                 showHud(reply, autoHideMs = readMs)
                 speak(reply)
                 agentRunning = false
+                setOrbState("idle")
                 startIdleLoopIfEnabled()
                 return@thread
             }
 
-            // Action mode: crisp confirmation, then execute silently & fast
             val service = PhoneAgentService.instance
             if (service == null) {
                 showHud("Enable Accessibility first.", autoHideMs = 2200)
                 speak("Enable Accessibility first.")
                 agentRunning = false
+                setOrbState("idle")
                 startIdleLoopIfEnabled()
                 return@thread
             }
@@ -442,8 +689,9 @@ class AriesOverlayService : Service() {
             showHud("Okay.", autoHideMs = 700)
             speak("Okay.")
             recentChat.add("User: $goal")
-            runPhoneLoop(apiKey, personality, goal, service, prefs.getBoolean("vision_enabled", true))
+            runPhoneLoop(apiKey, personality, memories, goal, service, prefs.getBoolean("vision_enabled", true))
             agentRunning = false
+            setOrbState("idle")
             startIdleLoopIfEnabled()
         }
     }
@@ -451,6 +699,7 @@ class AriesOverlayService : Service() {
     private fun runPhoneLoop(
         apiKey: String,
         personality: String,
+        memories: String,
         goal: String,
         service: PhoneAgentService,
         visionAllowed: Boolean
@@ -471,7 +720,7 @@ class AriesOverlayService : Service() {
             } else null
 
             val action = try {
-                askAction(apiKey, personality, goal, screenText, history, screenshot)
+                askAction(apiKey, personality, memories, goal, screenText, history, screenshot)
             } catch (_: Exception) {
                 showHud("Something went wrong.", autoHideMs = 2000)
                 speak("Something went wrong.")
@@ -479,17 +728,27 @@ class AriesOverlayService : Service() {
             }
 
             when (action.optString("action")) {
+                "confirm" -> {
+                    val prompt = action.optString("message", "Continue?")
+                    if (!askUserConfirm(prompt)) {
+                        showHud("*cancelled*", italic = true, autoHideMs = 1500)
+                        speak("Cancelled.")
+                        break
+                    }
+                    history.add("User confirmed: $prompt")
+                }
                 "done" -> {
                     val msg = action.optString("message", "").trim()
                     if (msg.isNotEmpty()) {
                         recentChat.add("Aries: $msg")
-                        showHud(msg, autoHideMs = 2400)
+                        showHud(msg, autoHideMs = 2600)
                         speak(msg)
                     }
                     break
                 }
                 "open_app" -> {
                     val name = action.optString("app").lowercase().trim()
+                    showHud("*opening $name*", italic = true, autoHideMs = 1000)
                     val pkg = commonApps[name] ?: if (name.contains(".")) name else null
                     val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
                     if (intent != null) {
@@ -505,14 +764,16 @@ class AriesOverlayService : Service() {
                     Thread.sleep(450)
                 }
                 "type" -> {
+                    showHud("*typing*", italic = true, autoHideMs = 1200)
                     targets[action.optInt("id")]?.let {
                         service.tapElement(it)
                         Thread.sleep(250)
                         service.typeInto(it, action.optString("text"))
                     }
-                    Thread.sleep(450)
+                    Thread.sleep(400)
                 }
                 "scroll" -> {
+                    showHud("*scrolling*", italic = true, autoHideMs = 700)
                     service.scroll(action.optString("direction", "down"))
                     Thread.sleep(450)
                 }
@@ -531,11 +792,14 @@ class AriesOverlayService : Service() {
         }
     }
 
-    private fun askRouter(apiKey: String, personality: String, goal: String): JSONObject {
+    private fun askRouter(apiKey: String, personality: String, memories: String, goal: String): JSONObject {
+        val memBlock = if (memories.isEmpty()) "None" else memories
         val systemPrompt = """
             You are Aries, a smart AI assistant living on an Android phone.
             Personality: $personality
             Do NOT call the user boss unless the personality explicitly asks for it.
+            Saved memories about the user:
+            $memBlock
 
             Decide if the user wants to TALK (question, chat, math, advice, joke, info)
             or ACT (control the phone: open app, tap, search, call, message, scroll, settings, look at screen).
@@ -553,15 +817,21 @@ class AriesOverlayService : Service() {
     private fun askAction(
         apiKey: String,
         personality: String,
+        memories: String,
         goal: String,
         screenText: String,
         history: List<String>,
         screenshotBase64: String?
     ): JSONObject {
+        val memBlock = if (memories.isEmpty()) "None" else memories
         val systemPrompt = """
             You are Aries, an Android automation AI.
             Style for final "message" only: $personality
             Do NOT call the user boss unless the style explicitly asks for it.
+            Saved memories about the user:
+            $memBlock
+
+            Before dialing a call, sending a message, or deleting data, use "confirm" first.
 
             Reply with ONLY one JSON object:
             - {"action": "open_app", "app": "<app name>"}
@@ -571,6 +841,7 @@ class AriesOverlayService : Service() {
             - {"action": "back"}
             - {"action": "home"}
             - {"action": "wait"}
+            - {"action": "confirm", "message": "<short yes/no question>"}
             - {"action": "done", "message": "<very short reply, max 8 words>"}
         """.trimIndent()
 
@@ -637,11 +908,14 @@ class AriesOverlayService : Service() {
     override fun onDestroy() {
         isRunning = false
         agentRunning = false
+        orbAnimator?.cancel()
+        typeRunnable?.let { mainHandler.removeCallbacks(it) }
         speechRecognizer?.destroy()
         tts?.stop()
         tts?.shutdown()
         try { wm.removeView(orbView) } catch (_: Exception) {}
         try { wm.removeView(centerHud) } catch (_: Exception) {}
+        try { wm.removeView(confirmRow) } catch (_: Exception) {}
         super.onDestroy()
     }
 }
