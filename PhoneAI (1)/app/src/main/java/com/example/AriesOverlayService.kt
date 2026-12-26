@@ -488,7 +488,8 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                         } else {
                             val matcher = wakeRegex.matcher(heard)
                             if (matcher.find()) {
-                                val after = heard.substring(matcher.end()).trim(" ,.!?")
+                            val after = heard.substring(matcher.end()).trim(" ,.!?")
+    
                                 if (after.length >= 2) {
                                     handleUserText(after)
                                 } else {
