@@ -97,6 +97,9 @@ class MainActivity : AppCompatActivity() {
             startActivity(i)
         }, matchMarginBottom(8))
         setupCard.addView(makeButton("3. Allow Microphone & Calling", "#313244", "#CDD6F4") {
+        setupCard.addView(makeButton("4. Allow Notification Access", "#313244", "#CDD6F4") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -111,6 +114,7 @@ class MainActivity : AppCompatActivity() {
         toggleCard.addView(makeSwitchRow("Smart Vision (Auto Screenshot)", "vision_enabled", true))
         toggleCard.addView(makeSwitchRow("Idle Wake Word (\"Aries\")", "idle_listen", true))
         root.addView(toggleCard, matchMarginBottom(14))
+        toggleCard.addView(makeSwitchRow("Read Notifications Aloud", "read_notifs", true))
 
         val voiceCard = makeCard()
         voiceCard.addView(sectionLabel("Fallback Local Voice"))
