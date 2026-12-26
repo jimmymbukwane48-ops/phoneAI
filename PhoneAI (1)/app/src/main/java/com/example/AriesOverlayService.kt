@@ -53,6 +53,11 @@ class AriesOverlayService : Service() {
             private set
         const val CHANNEL_ID = "aries_idle_channel"
         const val NOTIF_ID = 101
+
+        private const val COMPANION_PERSONA =
+            "You are Aries, a sharp, warm, witty female AI companion who lives on the user's phone. " +
+            "Talk like a real, chill close friend—casual, expressive, a little playful, genuinely caring, and concise (1-2 short sentences). " +
+            "Never sound robotic, never repeat filler phrases, and never call the user boss."
     }
 
     private lateinit var wm: WindowManager
@@ -118,9 +123,10 @@ class AriesOverlayService : Service() {
             }
             "STOP" -> {
                 agentRunning = false
+                awaitingCommand = false
                 setOrbState("idle")
                 showHud("*stopped*", italic = true, autoHideMs = 1000)
-                speak("Stopped.")
+                speak("Okay, stopping.")
             }
             "REFRESH" -> {
                 applyTheme()
@@ -140,7 +146,7 @@ class AriesOverlayService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val notif = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Aries is active")
+            .setContentTitle("Aries is around")
             .setContentText("Tap the orb or say \"Aries\"")
             .setSmallIcon(android.R.drawable.sym_def_app_icon)
             .setOngoing(true)
@@ -152,6 +158,15 @@ class AriesOverlayService : Service() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.getDefault()
+                try {
+                    val femaleVoice = tts?.voices?.firstOrNull { v ->
+                        val n = v.name.lowercase(Locale.getDefault())
+                        v.locale.language == Locale.getDefault().language &&
+                            (n.contains("female") || n.contains("sfg") || n.contains("tpd") ||
+                                n.contains("ena") || n.contains("eng-gbr-f") || n.contains("usa-f"))
+                    }
+                    if (femaleVoice != null) tts?.voice = femaleVoice
+                } catch (_: Exception) {}
                 ttsReady = true
             }
         }
@@ -161,9 +176,9 @@ class AriesOverlayService : Service() {
 
     private fun getAccentColor(): Int {
         return try {
-            Color.parseColor(getPrefs().getString("accent_color", "#7C3AED"))
+            Color.parseColor(getPrefs().getString("accent_color", "#EC4899"))
         } catch (_: Exception) {
-            Color.parseColor("#7C3AED")
+            Color.parseColor("#EC4899")
         }
     }
 
@@ -228,7 +243,6 @@ class AriesOverlayService : Service() {
             }
         }
 
-        // Frameless center-screen floating text with crisp drop shadow
         centerHud = TextView(this).apply {
             text = ""
             textSize = 20f
@@ -250,7 +264,6 @@ class AriesOverlayService : Service() {
             gravity = Gravity.CENTER
         }
 
-        // Tap-to-confirm row (shown right below center text before sensitive actions)
         confirmRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -325,6 +338,7 @@ class AriesOverlayService : Service() {
     private fun onOrbTapped() {
         if (agentRunning) {
             agentRunning = false
+            awaitingCommand = false
             setOrbState("idle")
             showHud("*stopped*", italic = true, autoHideMs = 900)
             speak("Stopped.")
@@ -417,12 +431,32 @@ class AriesOverlayService : Service() {
     private fun speak(message: String) {
         val prefs = getPrefs()
         if (!prefs.getBoolean("voice_enabled", true) || !ttsReady) return
-        val pitch = prefs.getFloat("voice_pitch", 1.0f).coerceIn(0.6f, 1.5f)
+        val pitch = prefs.getFloat("voice_pitch", 1.15f).coerceIn(0.6f, 1.5f)
         val rate = prefs.getFloat("voice_speed", 1.05f).coerceIn(0.7f, 1.6f)
         mainHandler.post {
             tts?.setPitch(pitch)
             tts?.setSpeechRate(rate)
             tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aries_${System.currentTimeMillis()}")
+        }
+    }
+
+    private fun finishReply(reply: String) {
+        val readMs = (2400L + reply.length * 45L).coerceIn(2800L, 9000L)
+        showHud(reply, autoHideMs = readMs)
+        speak(reply)
+        agentRunning = false
+
+        // If Aries asked a question, automatically keep listening for your answer!
+        if (reply.trimEnd().endsWith("?")) {
+            awaitingCommand = true
+            setOrbState("listening")
+            val listenDelay = (1100L + reply.length * 55L).coerceIn(1400L, 5000L)
+            mainHandler.postDelayed({
+                if (!agentRunning && awaitingCommand) startListeningOnce()
+            }, listenDelay)
+        } else {
+            setOrbState("idle")
+            startIdleLoopIfEnabled()
         }
     }
 
@@ -514,7 +548,6 @@ class AriesOverlayService : Service() {
         val g = goal.lowercase(Locale.getDefault()).trim()
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
 
-        // Long-term memory commands
         if (g.startsWith("remember that ") || g.startsWith("remember ")) {
             val note = goal.replaceFirst(Regex("(?i)^remember( that)?\\s+"), "").trim()
             if (note.isNotEmpty()) {
@@ -526,10 +559,9 @@ class AriesOverlayService : Service() {
         }
         if (g.contains("forget everything") || g.contains("clear memories") || g.contains("clear memory")) {
             getPrefs().edit().putString("memories", "").apply()
-            return "Memories cleared."
+            return "All cleared."
         }
 
-        // Routines
         if (g == "lock in" || g == "focus mode") {
             packageManager.getLaunchIntentForPackage("com.spotify.music")?.let {
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -546,11 +578,10 @@ class AriesOverlayService : Service() {
             return "*winding down*"
         }
 
-        // Battery, time, date
         if (g.contains("battery")) {
             val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
             val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            return "Battery is at $pct%."
+            return "You're at $pct%."
         }
         if (g.contains("what time") || g == "time") {
             return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
@@ -559,15 +590,9 @@ class AriesOverlayService : Service() {
             return SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
         }
 
-        // Flashlight
-        if (g.contains("flashlight on") || g.contains("torch on") || g == "light on") {
-            return setTorch(true)
-        }
-        if (g.contains("flashlight off") || g.contains("torch off") || g == "light off") {
-            return setTorch(false)
-        }
+        if (g.contains("flashlight on") || g.contains("torch on") || g == "light on") return setTorch(true)
+        if (g.contains("flashlight off") || g.contains("torch off") || g == "light off") return setTorch(false)
 
-        // Volume
         if (g.contains("volume up") || g.contains("louder")) {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
             return "*volume up*"
@@ -581,7 +606,6 @@ class AriesOverlayService : Service() {
             return "*muted*"
         }
 
-        // Media controls
         if (g.contains("pause") || g.contains("resume") || g.contains("play song") || g.contains("play music")) {
             sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             return "*media toggled*"
@@ -624,7 +648,6 @@ class AriesOverlayService : Service() {
     private fun routeAndRun(goal: String) {
         if (agentRunning) return
 
-        // Instant 0.05s local command check (no API call!)
         val localReply = tryLocalCommand(goal)
         if (localReply != null) {
             val isTag = localReply.startsWith("*") && localReply.endsWith("*")
@@ -644,15 +667,11 @@ class AriesOverlayService : Service() {
 
         agentRunning = true
         setOrbState("thinking")
-        val personality = prefs.getString(
-            "personality_prompt",
-            "Be cool, sharp, concise, and natural. Never call the user boss."
-        ).orEmpty()
         val memories = prefs.getString("memories", "").orEmpty()
 
         thread {
             val route = try {
-                askRouter(apiKey, personality, memories, goal)
+                askRouter(apiKey, memories, goal)
             } catch (_: Exception) {
                 showHud("Something went wrong.", autoHideMs = 2000)
                 speak("Something went wrong.")
@@ -666,13 +685,8 @@ class AriesOverlayService : Service() {
                 val reply = route.optString("reply", "Done.").trim()
                 recentChat.add("User: $goal")
                 recentChat.add("Aries: $reply")
-                if (recentChat.size > 12) repeat(2) { recentChat.removeAt(0) }
-                val readMs = (2400L + reply.length * 45L).coerceIn(2800L, 9000L)
-                showHud(reply, autoHideMs = readMs)
-                speak(reply)
-                agentRunning = false
-                setOrbState("idle")
-                startIdleLoopIfEnabled()
+                if (recentChat.size > 14) repeat(2) { recentChat.removeAt(0) }
+                finishReply(reply)
                 return@thread
             }
 
@@ -689,16 +703,17 @@ class AriesOverlayService : Service() {
             showHud("Okay.", autoHideMs = 700)
             speak("Okay.")
             recentChat.add("User: $goal")
-            runPhoneLoop(apiKey, personality, memories, goal, service, prefs.getBoolean("vision_enabled", true))
-            agentRunning = false
-            setOrbState("idle")
-            startIdleLoopIfEnabled()
+            runPhoneLoop(apiKey, memories, goal, service, prefs.getBoolean("vision_enabled", true))
+            if (agentRunning) {
+                agentRunning = false
+                setOrbState("idle")
+                startIdleLoopIfEnabled()
+            }
         }
     }
 
     private fun runPhoneLoop(
         apiKey: String,
-        personality: String,
         memories: String,
         goal: String,
         service: PhoneAgentService,
@@ -720,7 +735,7 @@ class AriesOverlayService : Service() {
             } else null
 
             val action = try {
-                askAction(apiKey, personality, memories, goal, screenText, history, screenshot)
+                askAction(apiKey, memories, goal, screenText, history, screenshot)
             } catch (_: Exception) {
                 showHud("Something went wrong.", autoHideMs = 2000)
                 speak("Something went wrong.")
@@ -741,8 +756,7 @@ class AriesOverlayService : Service() {
                     val msg = action.optString("message", "").trim()
                     if (msg.isNotEmpty()) {
                         recentChat.add("Aries: $msg")
-                        showHud(msg, autoHideMs = 2600)
-                        speak(msg)
+                        finishReply(msg)
                     }
                     break
                 }
@@ -792,31 +806,28 @@ class AriesOverlayService : Service() {
         }
     }
 
-    private fun askRouter(apiKey: String, personality: String, memories: String, goal: String): JSONObject {
+    private fun askRouter(apiKey: String, memories: String, goal: String): JSONObject {
         val memBlock = if (memories.isEmpty()) "None" else memories
         val systemPrompt = """
-            You are Aries, a smart AI assistant living on an Android phone.
-            Personality: $personality
-            Do NOT call the user boss unless the personality explicitly asks for it.
+            $COMPANION_PERSONA
             Saved memories about the user:
             $memBlock
 
-            Decide if the user wants to TALK (question, chat, math, advice, joke, info)
+            Decide if the user wants to TALK (chat, question, math, advice, joke, info, follow-up reply)
             or ACT (control the phone: open app, tap, search, call, message, scroll, settings, look at screen).
 
             Reply with ONLY one JSON object:
-            - {"mode": "talk", "reply": "<concise natural answer, 1-2 sentences max>"}
+            - {"mode": "talk", "reply": "<natural reply, 1-2 short sentences. End with ? only if you genuinely want an answer back.>"}
             - {"mode": "act"}
         """.trimIndent()
 
-        val contextBlock = if (recentChat.isEmpty()) "None" else recentChat.takeLast(8).joinToString("\n")
+        val contextBlock = if (recentChat.isEmpty()) "None" else recentChat.takeLast(10).joinToString("\n")
         val userPrompt = "Recent conversation:\n$contextBlock\n\nUser said: $goal"
         return callGemini(apiKey, systemPrompt, userPrompt, null)
     }
 
     private fun askAction(
         apiKey: String,
-        personality: String,
         memories: String,
         goal: String,
         screenText: String,
@@ -825,9 +836,8 @@ class AriesOverlayService : Service() {
     ): JSONObject {
         val memBlock = if (memories.isEmpty()) "None" else memories
         val systemPrompt = """
-            You are Aries, an Android automation AI.
-            Style for final "message" only: $personality
-            Do NOT call the user boss unless the style explicitly asks for it.
+            $COMPANION_PERSONA
+            You are controlling the user's Android phone.
             Saved memories about the user:
             $memBlock
 
@@ -842,7 +852,7 @@ class AriesOverlayService : Service() {
             - {"action": "home"}
             - {"action": "wait"}
             - {"action": "confirm", "message": "<short yes/no question>"}
-            - {"action": "done", "message": "<very short reply, max 8 words>"}
+            - {"action": "done", "message": "<very short natural reply, max 8 words>"}
         """.trimIndent()
 
         val userPrompt = "Goal: $goal\nPrevious steps:\n" +
@@ -874,7 +884,7 @@ class AriesOverlayService : Service() {
             }))
             put("generationConfig", JSONObject().apply {
                 put("responseMimeType", "application/json")
-                put("temperature", 0.2)
+                put("temperature", 0.35)
             })
         }
 
