@@ -55,9 +55,9 @@ class AriesOverlayService : Service() {
         const val NOTIF_ID = 101
 
         private const val COMPANION_PERSONA =
-            "You are Aries, a sharp, warm, witty female AI companion who lives on the user's phone. " +
+            "You are Aries, a sharp, warm, female AI companion who lives on the user's phone. " +
             "Talk like a real, chill close friend—casual, expressive, a little playful, genuinely caring, and concise (1-2 short sentences). " +
-            "Never sound robotic, never repeat filler phrases, and never call the user boss."
+            "Never sound robotic, never repeat filler phrases, and never call the user boss,call user what they wanna be called."
     }
 
     private lateinit var wm: WindowManager
@@ -83,7 +83,7 @@ class AriesOverlayService : Service() {
     @Volatile private var awaitingCommand = false
     private val model = "gemini-3.5-flash-lite"
 
-    private val commonApps = mapOf(
+       private val commonApps = mapOf(
         "settings" to "com.android.settings",
         "chrome" to "com.android.chrome",
         "youtube" to "com.google.android.youtube",
@@ -97,7 +97,24 @@ class AriesOverlayService : Service() {
         "clock" to "com.sec.android.app.clockpackage",
         "calculator" to "com.sec.android.app.popupcalculator",
         "messages" to "com.google.android.apps.messaging",
-        "phone" to "com.samsung.android.dialer"
+        "phone" to "com.samsung.android.dialer",
+        "tiktok" to "com.zhiliaoapp.musically",
+        "instagram" to "com.instagram.android",
+        "capcut" to "com.lemon.lvoverseas",
+        "roblox" to "com.roblox.client",
+        "snapchat" to "com.snapchat.android",
+        "telegram" to "org.telegram.messenger",
+        "facebook" to "com.facebook.katana",
+        "twitter" to "com.twitter.android",
+        "x" to "com.twitter.android",
+        "netflix" to "com.netflix.mediaclient",
+        "reddit" to "com.reddit.frontpage",
+        "gallery" to "com.sec.android.gallery3d",
+        "files" to "com.sec.android.app.myfiles",
+        "calendar" to "com.samsung.android.calendar",
+        "notes" to "com.samsung.android.app.notes"
+    )
+ 
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -184,11 +201,11 @@ class AriesOverlayService : Service() {
 
     private fun createOverlays() {
         val density = resources.displayMetrics.density
-        val orbSize = (54 * density).toInt()
+        val orbSize = (44 * density).toInt()
 
         orbView = TextView(this).apply {
             text = "A"
-            textSize = 20f
+            textSize = 19f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -547,6 +564,35 @@ class AriesOverlayService : Service() {
     private fun tryLocalCommand(goal: String): String? {
         val g = goal.lowercase(Locale.getDefault()).trim()
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        // Instant enter / exit / navigation commands
+        val service = PhoneAgentService.instance
+        if (service != null) {
+            if (g == "go home" || g == "home" || g == "home screen" || g == "exit" ||
+                g == "exit app" || g == "close app" || g == "close this" || g == "get out") {
+                service.goHome()
+                return "*going home*"
+            }
+            if (g == "go back" || g == "back") {
+                service.goBack()
+                return "*back*"
+            }
+            if (g.contains("recent apps") || g == "recents" || g == "switch apps") {
+                service.openRecents()
+                return "*recents*"
+            }
+        }
+        if (g.startsWith("open ") || g.startsWith("launch ") || g.startsWith("enter ")) {
+            val appName = g.replaceFirst(Regex("^(open|launch|enter)\\s+"), "")
+                .replace("the ", "").replace(" app", "").trim()
+            val pkg = commonApps[appName]
+            if (pkg != null) {
+                packageManager.getLaunchIntentForPackage(pkg)?.let {
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(it)
+                    return "*opening $appName*"
+                }
+            }
+        }
 
         if (g.startsWith("remember that ") || g.startsWith("remember ")) {
             val note = goal.replaceFirst(Regex("(?i)^remember( that)?\\s+"), "").trim()
