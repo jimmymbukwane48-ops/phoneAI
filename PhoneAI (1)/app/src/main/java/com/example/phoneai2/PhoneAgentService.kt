@@ -51,7 +51,7 @@ class PhoneAgentService : AccessibilityService() {
         var idx = 1
 
         fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || idx > 120) return
+            if (node == null || idx > 140) return
 
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
@@ -120,7 +120,7 @@ class PhoneAgentService : AccessibilityService() {
                                     softBitmap
                                 }
                                 val out = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 60, out)
                                 resultBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                                 if (scaled != softBitmap) scaled.recycle()
                                 softBitmap.recycle()
@@ -153,6 +153,18 @@ class PhoneAgentService : AccessibilityService() {
         tapAt(el.cx.toFloat(), el.cy.toFloat())
     }
 
+    fun longPressElement(el: ScreenElement) {
+        if (el.node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return
+        longPressAt(el.cx.toFloat(), el.cy.toFloat())
+    }
+
+    fun tapPercent(xPct: Double, yPct: Double) {
+        val m = resources.displayMetrics
+        val x = (xPct.coerceIn(0.0, 100.0) / 100.0 * m.widthPixels).toFloat()
+        val y = (yPct.coerceIn(0.0, 100.0) / 100.0 * m.heightPixels).toFloat()
+        tapAt(x, y)
+    }
+
     fun typeInto(el: ScreenElement, text: String) {
         el.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val built = StringBuilder()
@@ -165,30 +177,49 @@ class PhoneAgentService : AccessibilityService() {
                 )
             }
             el.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            Thread.sleep(35)
+            Thread.sleep(30)
         }
+    }
+
+    fun pressEnter(el: ScreenElement? = null) {
+        val target = el?.node ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        target?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
     }
 
     fun tapAt(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 90))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    fun longPressAt(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 700))
             .build()
         dispatchGesture(gesture, null, null)
     }
 
     fun scroll(direction: String) {
-        val metrics = resources.displayMetrics
-        val cx = metrics.widthPixels / 2f
-        val startY = if (direction == "down") metrics.heightPixels * 0.75f else metrics.heightPixels * 0.25f
-        val endY = if (direction == "down") metrics.heightPixels * 0.25f else metrics.heightPixels * 0.75f
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat()
+        val h = m.heightPixels.toFloat()
+
+        val (sx, sy, ex, ey) = when (direction.lowercase()) {
+            "up" -> listOf(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f)
+            "left" -> listOf(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f)
+            "right" -> listOf(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f)
+            else -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f) // down
+        }
 
         val path = Path().apply {
-            moveTo(cx, startY)
-            lineTo(cx, endY)
+            moveTo(sx, sy)
+            lineTo(ex, ey)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 350))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
             .build()
         dispatchGesture(gesture, null, null)
     }
@@ -196,4 +227,6 @@ class PhoneAgentService : AccessibilityService() {
     fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
     fun openRecents() = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    fun openNotifications() = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+    fun openQuickSettings() = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
 }
