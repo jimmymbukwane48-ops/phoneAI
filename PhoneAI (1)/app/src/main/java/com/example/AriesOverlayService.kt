@@ -53,6 +53,7 @@ class AriesOverlayService : Service() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
+    private val recentChat = mutableListOf<String>()
     @Volatile private var agentRunning = false
     @Volatile private var listeningActive = false
     @Volatile private var awaitingCommand = false
@@ -93,11 +94,11 @@ class AriesOverlayService : Service() {
         when (intent?.action) {
             "RUN_GOAL" -> {
                 val goal = intent.getStringExtra("goal").orEmpty().trim()
-                if (goal.isNotEmpty()) runAgent(goal)
+                if (goal.isNotEmpty()) routeAndRun(goal)
             }
             "STOP" -> {
                 agentRunning = false
-                showHud("Stopped.", autoHideMs = 1500)
+                showHud("Stopped.", autoHideMs = 1000)
                 speak("Stopped.")
             }
             "REFRESH" -> {
@@ -115,12 +116,11 @@ class AriesOverlayService : Service() {
                 "Aries Idle Listener",
                 NotificationManager.IMPORTANCE_LOW
             )
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Aries is active")
-            .setContentText("Tap the floating orb or say \"Aries\"")
+            .setContentText("Tap the orb or say \"Aries\"")
             .setSmallIcon(android.R.drawable.sym_def_app_icon)
             .setOngoing(true)
             .build()
@@ -216,14 +216,14 @@ class AriesOverlayService : Service() {
             visibility = View.GONE
             setPadding((22 * density).toInt(), (14 * density).toInt(), (22 * density).toInt(), (14 * density).toInt())
             background = GradientDrawable().apply {
-                cornerRadius = 28 * density
-                setColor(Color.parseColor("#DD0F1117"))
+                cornerRadius = 26 * density
+                setColor(Color.parseColor("#E60F1117"))
                 setStroke((1.5f * density).toInt(), getAccentColor())
             }
         }
 
         hudParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.82).toInt(),
+            (resources.displayMetrics.widthPixels * 0.84).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
@@ -248,18 +248,18 @@ class AriesOverlayService : Service() {
     private fun onOrbTapped() {
         if (agentRunning) {
             agentRunning = false
-            showHud("Stopped.", autoHideMs = 1500)
+            showHud("Stopped.", autoHideMs = 900)
             speak("Stopped.")
             return
         }
         awaitingCommand = true
-        showHud("Listening…")
+        showHud("Yeah?")
         speak("Yeah?")
-        startListeningOnce()
+        mainHandler.postDelayed({ startListeningOnce() }, 450)
     }
 
     private val hideHudRunnable = Runnable {
-        centerHud.animate().alpha(0f).setDuration(250).withEndAction {
+        centerHud.animate().alpha(0f).setDuration(220).withEndAction {
             centerHud.visibility = View.GONE
         }.start()
     }
@@ -269,16 +269,23 @@ class AriesOverlayService : Service() {
             mainHandler.removeCallbacks(hideHudRunnable)
             centerHud.text = text
             centerHud.visibility = View.VISIBLE
-            centerHud.animate().alpha(1f).setDuration(180).start()
+            centerHud.animate().alpha(1f).setDuration(150).start()
             if (autoHideMs > 0L) {
                 mainHandler.postDelayed(hideHudRunnable, autoHideMs)
             }
         }
     }
 
-    private fun setHudVisibleForShot(visible: Boolean) {
+    private fun hideHudNow() {
         mainHandler.post {
-            centerHud.visibility = if (visible && centerHud.text.isNotEmpty()) View.VISIBLE else View.GONE
+            mainHandler.removeCallbacks(hideHudRunnable)
+            centerHud.visibility = View.GONE
+            centerHud.alpha = 0f
+        }
+    }
+
+    private fun setOrbVisible(visible: Boolean) {
+        mainHandler.post {
             orbView.visibility = if (visible) View.VISIBLE else View.GONE
         }
     }
@@ -294,7 +301,7 @@ class AriesOverlayService : Service() {
     private fun startIdleLoopIfEnabled() {
         if (!getPrefs().getBoolean("idle_wake", false)) return
         if (agentRunning || listeningActive) return
-        mainHandler.postDelayed({ startListeningOnce() }, 500)
+        mainHandler.postDelayed({ startListeningOnce() }, 400)
     }
 
     private fun startListeningOnce() {
@@ -315,7 +322,7 @@ class AriesOverlayService : Service() {
                             listeningActive = false
                             if (awaitingCommand) {
                                 awaitingCommand = false
-                                showHud("Didn't catch that.", autoHideMs = 1500)
+                                hideHudNow()
                             }
                             startIdleLoopIfEnabled()
                         }
@@ -354,7 +361,7 @@ class AriesOverlayService : Service() {
         if (awaitingCommand) {
             awaitingCommand = false
             val cleaned = lower.replaceFirst(wakeRegex, "").trim().ifEmpty { raw }
-            runAgent(cleaned)
+            routeAndRun(cleaned)
             return
         }
 
@@ -365,109 +372,185 @@ class AriesOverlayService : Service() {
                 awaitingCommand = true
                 showHud("Yeah?")
                 speak("Yeah?")
-                mainHandler.postDelayed({ startListeningOnce() }, 700)
+                mainHandler.postDelayed({ startListeningOnce() }, 500)
             } else {
-                runAgent(command)
+                routeAndRun(command)
             }
         } else {
             startIdleLoopIfEnabled()
         }
     }
 
-    private fun runAgent(goal: String) {
+    private fun wantsVision(goal: String, elementCount: Int): Boolean {
+        val g = goal.lowercase(Locale.getDefault())
+        val visualCue = g.contains("look") || g.contains("see") || g.contains("screen") ||
+            g.contains("photo") || g.contains("picture") || g.contains("image") || g.contains("read this")
+        return visualCue || elementCount < 3
+    }
+
+    private fun routeAndRun(goal: String) {
         if (agentRunning) return
         val prefs = getPrefs()
         val apiKey = prefs.getString("api_key", "").orEmpty().trim()
-        val service = PhoneAgentService.instance
         if (apiKey.isEmpty()) {
-            showHud("Add your Gemini API key in Aries.", autoHideMs = 2500)
-            return
-        }
-        if (service == null) {
-            showHud("Enable Accessibility Service first.", autoHideMs = 2500)
+            showHud("Add your API key.", autoHideMs = 2000)
             return
         }
 
         agentRunning = true
-        showHud("Aries: $goal")
-        speak("On it.")
+        val personality = prefs.getString(
+            "personality_prompt",
+            "Be cool, sharp, concise, and natural. Never call the user boss."
+        ).orEmpty()
 
         thread {
-            val history = mutableListOf<String>()
-            val personality = prefs.getString(
-                "personality_prompt",
-                "Be cool, helpful, sharp, and concise."
-            ).orEmpty()
-            val useVision = prefs.getBoolean("vision_enabled", true)
-
-            for (step in 1..15) {
-                if (!agentRunning) break
-
-                val (screenText, targets) = service.readScreen()
-                val screenshot = if (useVision) {
-                    setHudVisibleForShot(false)
-                    Thread.sleep(150)
-                    val shot = service.captureScreenshotBase64()
-                    setHudVisibleForShot(true)
-                    shot
-                } else null
-
-                val action = try {
-                    askGemini(apiKey, personality, goal, screenText, history, screenshot)
-                } catch (e: Exception) {
-                    showHud("Error: ${e.message}", autoHideMs = 3000)
-                    speak("Ran into an error.")
-                    break
-                }
-
-                val act = action.optString("action")
-                val reason = action.optString("reason")
-                if (reason.isNotEmpty() && act != "done") {
-                    showHud(reason)
-                    speak(reason)
-                }
-
-                when (act) {
-                    "done" -> {
-                        val msg = action.optString("message", "Done.")
-                        showHud(msg, autoHideMs = 3500)
-                        speak(msg)
-                        break
-                    }
-                    "open_app" -> {
-                        val name = action.optString("app").lowercase().trim()
-                        val pkg = commonApps[name] ?: if (name.contains(".")) name else null
-                        val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
-                        if (intent != null) {
-                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            startActivity(intent)
-                            Thread.sleep(1500)
-                        } else {
-                            history.add("Could not find app: $name")
-                        }
-                    }
-                    "tap" -> targets[action.optInt("id")]?.let { service.tapElement(it) }
-                    "type" -> targets[action.optInt("id")]?.let {
-                        service.tapElement(it)
-                        Thread.sleep(350)
-                        service.typeInto(it, action.optString("text"))
-                    }
-                    "scroll" -> service.scroll(action.optString("direction", "down"))
-                    "back" -> service.goBack()
-                    "home" -> service.goHome()
-                    "wait" -> Thread.sleep(1500)
-                }
-
-                history.add("$step. $action")
-                Thread.sleep(1000)
+            val route = try {
+                askRouter(apiKey, personality, goal)
+            } catch (_: Exception) {
+                showHud("Something went wrong.", autoHideMs = 2000)
+                speak("Something went wrong.")
+                agentRunning = false
+                startIdleLoopIfEnabled()
+                return@thread
             }
 
+            if (route.optString("mode") == "talk") {
+                val reply = route.optString("reply", "Done.").trim()
+                recentChat.add("User: $goal")
+                recentChat.add("Aries: $reply")
+                if (recentChat.size > 12) {
+                    repeat(2) { recentChat.removeAt(0) }
+                }
+                val readMs = (2500L + reply.length * 45L).coerceIn(2800L, 9000L)
+                showHud(reply, autoHideMs = readMs)
+                speak(reply)
+                agentRunning = false
+                startIdleLoopIfEnabled()
+                return@thread
+            }
+
+            // Action mode: crisp confirmation, then execute silently & fast
+            val service = PhoneAgentService.instance
+            if (service == null) {
+                showHud("Enable Accessibility first.", autoHideMs = 2200)
+                speak("Enable Accessibility first.")
+                agentRunning = false
+                startIdleLoopIfEnabled()
+                return@thread
+            }
+
+            showHud("Okay.", autoHideMs = 700)
+            speak("Okay.")
+            recentChat.add("User: $goal")
+            runPhoneLoop(apiKey, personality, goal, service, prefs.getBoolean("vision_enabled", true))
             agentRunning = false
             startIdleLoopIfEnabled()
         }
     }
 
-    private fun askGemini(
+    private fun runPhoneLoop(
+        apiKey: String,
+        personality: String,
+        goal: String,
+        service: PhoneAgentService,
+        visionAllowed: Boolean
+    ) {
+        val history = mutableListOf<String>()
+
+        for (step in 1..15) {
+            if (!agentRunning) break
+
+            val (screenText, targets) = service.readScreen()
+            val screenshot = if (visionAllowed && wantsVision(goal, targets.size)) {
+                hideHudNow()
+                setOrbVisible(false)
+                Thread.sleep(100)
+                val shot = service.captureScreenshotBase64()
+                setOrbVisible(true)
+                shot
+            } else null
+
+            val action = try {
+                askAction(apiKey, personality, goal, screenText, history, screenshot)
+            } catch (_: Exception) {
+                showHud("Something went wrong.", autoHideMs = 2000)
+                speak("Something went wrong.")
+                break
+            }
+
+            when (action.optString("action")) {
+                "done" -> {
+                    val msg = action.optString("message", "").trim()
+                    if (msg.isNotEmpty()) {
+                        recentChat.add("Aries: $msg")
+                        showHud(msg, autoHideMs = 2400)
+                        speak(msg)
+                    }
+                    break
+                }
+                "open_app" -> {
+                    val name = action.optString("app").lowercase().trim()
+                    val pkg = commonApps[name] ?: if (name.contains(".")) name else null
+                    val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        Thread.sleep(900)
+                    } else {
+                        history.add("Could not find app: $name")
+                    }
+                }
+                "tap" -> {
+                    targets[action.optInt("id")]?.let { service.tapElement(it) }
+                    Thread.sleep(450)
+                }
+                "type" -> {
+                    targets[action.optInt("id")]?.let {
+                        service.tapElement(it)
+                        Thread.sleep(250)
+                        service.typeInto(it, action.optString("text"))
+                    }
+                    Thread.sleep(450)
+                }
+                "scroll" -> {
+                    service.scroll(action.optString("direction", "down"))
+                    Thread.sleep(450)
+                }
+                "back" -> {
+                    service.goBack()
+                    Thread.sleep(400)
+                }
+                "home" -> {
+                    service.goHome()
+                    Thread.sleep(400)
+                }
+                "wait" -> Thread.sleep(800)
+            }
+
+            history.add("$step. $action")
+        }
+    }
+
+    private fun askRouter(apiKey: String, personality: String, goal: String): JSONObject {
+        val systemPrompt = """
+            You are Aries, a smart AI assistant living on an Android phone.
+            Personality: $personality
+            Do NOT call the user boss unless the personality explicitly asks for it.
+
+            Decide if the user wants to TALK (question, chat, math, advice, joke, info)
+            or ACT (control the phone: open app, tap, search, call, message, scroll, settings, look at screen).
+
+            Reply with ONLY one JSON object:
+            - {"mode": "talk", "reply": "<concise natural answer, 1-2 sentences max>"}
+            - {"mode": "act"}
+        """.trimIndent()
+
+        val contextBlock = if (recentChat.isEmpty()) "None" else recentChat.takeLast(8).joinToString("\n")
+        val userPrompt = "Recent conversation:\n$contextBlock\n\nUser said: $goal"
+        return callGemini(apiKey, systemPrompt, userPrompt, null)
+    }
+
+    private fun askAction(
         apiKey: String,
         personality: String,
         goal: String,
@@ -476,24 +559,33 @@ class AriesOverlayService : Service() {
         screenshotBase64: String?
     ): JSONObject {
         val systemPrompt = """
-            You are Aries, an AI that controls an Android phone step by step.
-            Personality for your "reason" and "message" text: $personality
+            You are Aries, an Android automation AI.
+            Style for final "message" only: $personality
+            Do NOT call the user boss unless the style explicitly asks for it.
 
-            Reply with ONLY one JSON object matching one of these actions:
-            - {"action": "open_app", "app": "<app name>", "reason": "<short in-character status>"}
-            - {"action": "tap", "id": <int>, "reason": "<short in-character status>"}
-            - {"action": "type", "id": <int>, "text": "<string>", "reason": "<short in-character status>"}
-            - {"action": "scroll", "direction": "up"|"down", "reason": "<short in-character status>"}
-            - {"action": "back", "reason": "<short in-character status>"}
-            - {"action": "home", "reason": "<short in-character status>"}
-            - {"action": "wait", "reason": "<short in-character status>"}
-            - {"action": "done", "message": "<short in-character reply>"}
+            Reply with ONLY one JSON object:
+            - {"action": "open_app", "app": "<app name>"}
+            - {"action": "tap", "id": <int>}
+            - {"action": "type", "id": <int>, "text": "<string>"}
+            - {"action": "scroll", "direction": "up"|"down"}
+            - {"action": "back"}
+            - {"action": "home"}
+            - {"action": "wait"}
+            - {"action": "done", "message": "<very short reply, max 8 words>"}
         """.trimIndent()
 
         val userPrompt = "Goal: $goal\nPrevious steps:\n" +
             (if (history.isEmpty()) "None" else history.takeLast(8).joinToString("\n")) +
             "\n\n$screenText"
+        return callGemini(apiKey, systemPrompt, userPrompt, screenshotBase64)
+    }
 
+    private fun callGemini(
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        screenshotBase64: String?
+    ): JSONObject {
         val parts = JSONArray().put(JSONObject().put("text", userPrompt))
         if (!screenshotBase64.isNullOrEmpty()) {
             parts.put(JSONObject().put("inline_data", JSONObject().apply {
@@ -511,7 +603,7 @@ class AriesOverlayService : Service() {
             }))
             put("generationConfig", JSONObject().apply {
                 put("responseMimeType", "application/json")
-                put("temperature", 0.1)
+                put("temperature", 0.2)
             })
         }
 
@@ -521,7 +613,7 @@ class AriesOverlayService : Service() {
             setRequestProperty("Content-Type", "application/json")
             doOutput = true
             connectTimeout = 15000
-            readTimeout = 25000
+            readTimeout = 20000
         }
 
         OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
