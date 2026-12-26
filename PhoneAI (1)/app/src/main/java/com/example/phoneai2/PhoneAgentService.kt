@@ -2,11 +2,17 @@ package com.example.phoneai2
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class PhoneAgentService : AccessibilityService() {
 
@@ -83,6 +89,61 @@ class PhoneAgentService : AccessibilityService() {
 
         walk(root)
         return Pair("Current app: $currentApp\n" + lines.joinToString("\n"), elements)
+    }
+
+    fun captureScreenshotBase64(): String? {
+        var resultBase64: String? = null
+        val latch = CountDownLatch(1)
+
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val colorSpace = screenshot.colorSpace
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                            if (hwBitmap != null) {
+                                val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                val maxW = 720
+                                val scaled = if (softBitmap.width > maxW) {
+                                    val ratio = maxW.toFloat() / softBitmap.width
+                                    Bitmap.createScaledBitmap(
+                                        softBitmap,
+                                        maxW,
+                                        (softBitmap.height * ratio).toInt(),
+                                        true
+                                    )
+                                } else {
+                                    softBitmap
+                                }
+                                val out = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
+                                resultBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                if (scaled != softBitmap) scaled.recycle()
+                                softBitmap.recycle()
+                                hwBitmap.recycle()
+                            }
+                            hwBuffer.close()
+                        } catch (_: Exception) {
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                }
+            )
+            latch.await(2500L, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            return null
+        }
+
+        return resultBase64
     }
 
     fun tapElement(el: ScreenElement) {
