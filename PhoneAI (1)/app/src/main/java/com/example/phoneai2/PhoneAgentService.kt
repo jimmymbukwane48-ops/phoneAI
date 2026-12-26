@@ -152,14 +152,24 @@ class PhoneAgentService : AccessibilityService() {
         }
         tapAt(el.cx.toFloat(), el.cy.toFloat())
     }
-
     fun typeInto(el: ScreenElement, text: String) {
         el.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        val built = StringBuilder()
+        for (ch in text) {
+            built.append(ch)
+            val args = Bundle().apply {
+                putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    built.toString()
+                )
+            }
+            el.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            Thread.sleep(35)
         }
-        el.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
+
+    
+    
 
     fun tapAt(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
