@@ -3,6 +3,8 @@ package com.example.phoneai2
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -10,361 +12,300 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import java.util.Locale
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var memoryView: TextView
-
-    private val micPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        toast(if (granted) "Mic permission granted!" else "Mic permission denied")
-    }
-
-    private data class Preset(val name: String, val colorHex: String, val prompt: String)
-
-    private val presets = listOf(
-        Preset("Chill", "#7C3AED", "Be chill, friendly, and casual. Keep replies super short and natural. Never call the user boss."),
-        Preset("JARVIS", "#06B6D4", "Be a sharp, calm, futuristic AI assistant. Keep replies concise and natural. Never call the user boss."),
-        Preset("Dry", "#F59E0B", "Be playfully dry, witty, and mildly sarcastic, but always helpful and brief. Never call the user boss."),
-        Preset("Minimal", "#10B981", "Ultra-short, zero fluff. Max 5 words per reply.")
-    )
+    private lateinit var prefs: SharedPreferences
+    private lateinit var statusText: TextView
+    private lateinit var memoryText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val prefs = getSharedPreferences("phone_ai", Context.MODE_PRIVATE)
-        val density = resources.displayMetrics.density
+        prefs = getSharedPreferences("phone_ai", Context.MODE_PRIVATE)
 
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0D0F14"))
+            setBackgroundColor(Color.parseColor("#11111B"))
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((20 * density).toInt(), (36 * density).toInt(), (20 * density).toInt(), (36 * density).toInt())
-        }
-        scroll.addView(root)
-
-        fun sectionTitle(label: String): TextView = TextView(this).apply {
-            text = label
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#9CA3AF"))
-            setPadding(0, (20 * density).toInt(), 0, (6 * density).toInt())
+            setPadding(dp(20), dp(28), dp(20), dp(36))
         }
 
-        val header = TextView(this).apply {
-            text = "ARIES"
+        // Title
+        root.addView(TextView(this).apply {
+            text = "Aries"
             textSize = 30f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.14f
-        }
-        val subtitle = TextView(this).apply {
-            text = "Your on-device AI assistant"
-            textSize = 13f
-            setTextColor(Color.parseColor("#9CA3AF"))
-            setPadding(0, 0, 0, (16 * density).toInt())
-        }
-        root.addView(header)
-        root.addView(subtitle)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.parseColor("#89B4FA"))
+        })
+        root.addView(TextView(this).apply {
+            text = "Your phone companion • v3"
+            textSize = 14f
+            setTextColor(Color.parseColor("#A6ADC8"))
+            setPadding(0, dp(2), 0, dp(14))
+        })
 
-        // API Key
-        root.addView(sectionTitle("GEMINI API KEY"))
-        val apiKeyInput = EditText(this).apply {
-            hint = "Paste Gemini API Key"
+        // Status pill
+        statusText = TextView(this).apply {
+            text = "Status: checking..."
+            textSize = 13f
+            setTextColor(Color.parseColor("#CDD6F4"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = cardBg("#1E1E2E", "#313244")
+        }
+        root.addView(statusText, matchMarginBottom(16))
+
+        // API Key Card
+        val keyCard = makeCard()
+        keyCard.addView(sectionLabel("Gemini API Key"))
+        val apiInput = EditText(this).apply {
+            hint = "Paste your Gemini API key"
+            setHintTextColor(Color.parseColor("#6C7086"))
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#6B7280"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(prefs.getString("api_key", ""))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = cardBg("#11111B", "#45475A")
         }
-        root.addView(apiKeyInput)
-
-        // Permissions
-        root.addView(sectionTitle("SETUP (ONE TIME)"))
-        root.addView(Button(this).apply {
-            text = "1. Enable Accessibility Service"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
+        keyCard.addView(apiInput, matchMarginBottom(10))
+        keyCard.addView(makeButton("Save API Key", "#89B4FA", "#11111B") {
+            val k = apiInput.text.toString().trim()
+            prefs.edit().putString("api_key", k).apply()
+            toast(if (k.isEmpty()) "API key cleared" else "API key saved")
+            refreshStatus()
         })
-        root.addView(Button(this).apply {
-            text = "2. Allow Overlay (Orb & Center Text)"
-            setOnClickListener {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                startActivity(intent)
-            }
-        })
-        root.addView(Button(this).apply {
-            text = "3. Allow Microphone"
-            setOnClickListener {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        })
+        root.addView(keyCard, matchMarginBottom(14))
 
-        // Modes
-        root.addView(sectionTitle("MODES"))
-        val voiceBtn = Button(this).apply {
-            fun syncLabel() {
-                val on = prefs.getBoolean("voice_enabled", true)
-                text = if (on) "Voice: ON (Speaks + Floating Text)" else "Voice: OFF (Silent Floating Text)"
+        // Setup Permissions Card
+        val setupCard = makeCard()
+        setupCard.addView(sectionLabel("Permissions & Setup"))
+        setupCard.addView(makeButton("1. Enable Accessibility", "#313244", "#CDD6F4") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }, matchMarginBottom(8))
+        setupCard.addView(makeButton("2. Allow Draw Over Apps", "#313244", "#CDD6F4") {
+            val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:\$packageName"))
+            startActivity(i)
+        }, matchMarginBottom(8))
+        setupCard.addView(makeButton("3. Allow Microphone & Calling", "#313244", "#CDD6F4") {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                perms.add(Manifest.permission.POST_NOTIFICATIONS)
             }
-            syncLabel()
-            setOnClickListener {
-                val next = !prefs.getBoolean("voice_enabled", true)
-                prefs.edit().putBoolean("voice_enabled", next).apply()
-                syncLabel()
-                refreshOverlay()
-            }
-        }
-        val visionBtn = Button(this).apply {
-            fun syncLabel() {
-                val on = prefs.getBoolean("vision_enabled", true)
-                text = if (on) "Smart Vision (Auto): ON" else "Smart Vision (Auto): OFF"
-            }
-            syncLabel()
-            setOnClickListener {
-                val next = !prefs.getBoolean("vision_enabled", true)
-                prefs.edit().putBoolean("vision_enabled", next).apply()
-                syncLabel()
-            }
-        }
-        val idleBtn = Button(this).apply {
-            fun syncLabel() {
-                val on = prefs.getBoolean("idle_wake", false)
-                text = if (on) "Idle \"Aries\" Listener: ON" else "Idle \"Aries\" Listener: OFF"
-            }
-            syncLabel()
-            setOnClickListener {
-                val next = !prefs.getBoolean("idle_wake", false)
-                prefs.edit().putBoolean("idle_wake", next).apply()
-                syncLabel()
-                refreshOverlay()
-            }
-        }
-        root.addView(voiceBtn)
-        root.addView(visionBtn)
-        root.addView(idleBtn)
+            ActivityCompat.requestPermissions(this, perms.toTypedArray(), 42)
+        })
+        root.addView(setupCard, matchMarginBottom(14))
 
-        // Voice tuning
-        root.addView(sectionTitle("VOICE TUNING"))
-        val currentPitch = prefs.getFloat("voice_pitch", 1.0f)
-        val pitchLabel = TextView(this).apply {
-            text = String.format(Locale.US, "Voice Pitch: %.2fx", currentPitch)
+        // Controls / Toggles Card
+        val toggleCard = makeCard()
+        toggleCard.addView(sectionLabel("Aries Settings"))
+        toggleCard.addView(makeSwitchRow("Voice Replies (Aoede + fallback)", "voice_enabled", true))
+        toggleCard.addView(makeSwitchRow("Smart Vision (Auto Screenshot)", "vision_enabled", true))
+        toggleCard.addView(makeSwitchRow("Idle Wake Word (\"Aries\")", "idle_listen", true))
+        root.addView(toggleCard, matchMarginBottom(14))
+
+        // Local Fallback Voice Sliders
+        val voiceCard = makeCard()
+        voiceCard.addView(sectionLabel("Fallback Local Voice"))
+        voiceCard.addView(TextView(this).apply {
+            text = "Only used when Gemini neural voice is offline."
+            textSize = 12f
+            setTextColor(Color.parseColor("#6C7086"))
+            setPadding(0, 0, 0, dp(8))
+        })
+        voiceCard.addView(makeSliderRow("Pitch", "voice_pitch", 1.15f, 0.7f, 1.6f))
+        voiceCard.addView(makeSliderRow("Speed", "voice_speed", 1.05f, 0.7f, 1.5f))
+        root.addView(voiceCard, matchMarginBottom(14))
+
+        // Start / Stop Row
+        val startStopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val startBtn = makeButton("Start Aries", "#A6E3A1", "#11111B") {
+            startAries()
+        }
+        val stopBtn = makeButton("Stop Aries", "#F38BA8", "#11111B") {
+            stopService(Intent(this, AriesOverlayService::class.java))
+            toast("Aries stopped")
+            refreshStatus()
+        }
+        startStopRow.addView(startBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(6)
+        })
+        startStopRow.addView(stopBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(6)
+        })
+        root.addView(startStopRow, matchMarginBottom(14))
+
+        // Quick Command Card
+        val cmdCard = makeCard()
+        cmdCard.addView(sectionLabel("Quick Command"))
+        val cmdInput = EditText(this).apply {
+            hint = "e.g. open YouTube and search lo-fi"
+            setHintTextColor(Color.parseColor("#6C7086"))
             setTextColor(Color.WHITE)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = cardBg("#11111B", "#45475A")
+        }
+        cmdCard.addView(cmdInput, matchMarginBottom(10))
+        cmdCard.addView(makeButton("Run Command", "#CBA6F7", "#11111B") {
+            val cmd = cmdInput.text.toString().trim()
+            if (cmd.isEmpty()) {
+                toast("Type a command first")
+                return@makeButton
+            }
+            val i = Intent(this, AriesOverlayService::class.java).apply {
+                action = AriesOverlayService.ACTION_RUN_COMMAND
+                putExtra(AriesOverlayService.EXTRA_COMMAND, cmd)
+            }
+            ContextCompat.startForegroundService(this, i)
+            cmdInput.setText("")
+            toast("Sent to Aries")
+        })
+        root.addView(cmdCard, matchMarginBottom(14))
+
+        // Memories Card
+        val memCard = makeCard()
+        memCard.addView(sectionLabel("Long-Term Memory"))
+        memoryText = TextView(this).apply {
             textSize = 13f
+            setTextColor(Color.parseColor("#BAC2DE"))
+            setPadding(0, dp(2), 0, dp(10))
         }
-        val pitchBar = SeekBar(this).apply {
-            max = 90 // 0.60x to 1.50x
-            progress = ((currentPitch - 0.6f) * 100f).toInt().coerceIn(0, 90)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val v = 0.6f + progress / 100f
-                    pitchLabel.text = String.format(Locale.US, "Voice Pitch: %.2fx", v)
-                    prefs.edit().putFloat("voice_pitch", v).apply()
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-
-        val currentSpeed = prefs.getFloat("voice_speed", 1.05f)
-        val speedLabel = TextView(this).apply {
-            text = String.format(Locale.US, "Voice Speed: %.2fx", currentSpeed)
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(0, (8 * density).toInt(), 0, 0)
-        }
-        val speedBar = SeekBar(this).apply {
-            max = 90 // 0.70x to 1.60x
-            progress = ((currentSpeed - 0.7f) * 100f).toInt().coerceIn(0, 90)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val v = 0.7f + progress / 100f
-                    speedLabel.text = String.format(Locale.US, "Voice Speed: %.2fx", v)
-                    prefs.edit().putFloat("voice_speed", v).apply()
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        root.addView(pitchLabel)
-        root.addView(pitchBar)
-        root.addView(speedLabel)
-        root.addView(speedBar)
-
-        // Personality
-        root.addView(sectionTitle("PERSONALITY & MOOD COLOR"))
-        val personalityInput = EditText(this).apply {
-            hint = "Describe how Aries should talk..."
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#6B7280"))
-            minLines = 2
-            setText(prefs.getString("personality_prompt", presets[0].prompt))
-        }
-
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (p in presets) {
-            presetRow.addView(Button(this).apply {
-                text = p.name
-                textSize = 11f
-                setTextColor(Color.WHITE)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(4, 4, 4, 8)
-                }
-                background = GradientDrawable().apply {
-                    cornerRadius = 18 * density
-                    setColor(Color.parseColor(p.colorHex))
-                }
-                setOnClickListener {
-                    personalityInput.setText(p.prompt)
-                    prefs.edit()
-                        .putString("personality_prompt", p.prompt)
-                        .putString("accent_color", p.colorHex)
-                        .apply()
-                    refreshOverlay()
-                    toast("${p.name} mode active!")
-                }
-            })
-        }
-        root.addView(presetRow)
-        root.addView(personalityInput)
-        root.addView(Button(this).apply {
-            text = "Save Custom Personality"
-            setOnClickListener {
-                val custom = personalityInput.text.toString().trim()
-                if (custom.isNotEmpty()) {
-                    prefs.edit().putString("personality_prompt", custom).apply()
-                    refreshOverlay()
-                    toast("Personality saved!")
-                }
-            }
+        memCard.addView(memoryText)
+        memCard.addView(makeButton("Clear Memories", "#313244", "#F38BA8") {
+            prefs.edit().remove("memories").apply()
+            refreshMemories()
+            toast("Memories cleared")
         })
+        root.addView(memCard, matchMarginBottom(14))
 
-        // Memory viewer
-        root.addView(sectionTitle("ARIES MEMORY"))
-        memoryView = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#D1D5DB"))
-            setPadding(0, 0, 0, (8 * density).toInt())
-        }
-        root.addView(memoryView)
-        root.addView(Button(this).apply {
-            text = "Clear Saved Memories"
-            setOnClickListener {
-                prefs.edit().putString("memories", "").apply()
-                updateMemoryView()
-                toast("Memories cleared.")
-            }
-        })
-
-        // Launch / Stop Aries
-        root.addView(sectionTitle("CONTROL"))
-        val controlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        controlRow.addView(Button(this).apply {
-            text = "Start Aries"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                val key = apiKeyInput.text.toString().trim()
-                if (key.isEmpty()) {
-                    toast("Paste your Gemini API key first")
-                    return@setOnClickListener
-                }
-                prefs.edit()
-                    .putString("api_key", key)
-                    .putString("personality_prompt", personalityInput.text.toString().trim())
-                    .apply()
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    toast("Allow Overlay permission first (Step 2)")
-                    return@setOnClickListener
-                }
-                val intent = Intent(this@MainActivity, AriesOverlayService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-                toast("Aries is live!")
-            }
-        })
-        controlRow.addView(Button(this).apply {
-            text = "Stop Aries"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                stopService(Intent(this@MainActivity, AriesOverlayService::class.java))
-                toast("Aries stopped.")
-            }
-        })
-        root.addView(controlRow)
-
-        // Quick test command
-        root.addView(sectionTitle("QUICK COMMAND"))
-        val testInput = EditText(this).apply {
-            hint = "e.g. What's my battery? or Remember..."
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#6B7280"))
-        }
-        root.addView(testInput)
-        root.addView(Button(this).apply {
-            text = "Send Command to Aries"
-            setOnClickListener {
-                val goal = testInput.text.toString().trim()
-                if (goal.isEmpty()) return@setOnClickListener
-                val key = apiKeyInput.text.toString().trim()
-                if (key.isNotEmpty()) prefs.edit().putString("api_key", key).apply()
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    toast("Allow Overlay permission first")
-                    return@setOnClickListener
-                }
-                val intent = Intent(this@MainActivity, AriesOverlayService::class.java).apply {
-                    action = "RUN_GOAL"
-                    putExtra("goal", goal)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-            }
-        })
-
+        scroll.addView(root)
         setContentView(scroll)
-        updateMemoryView()
+        refreshStatus()
+        refreshMemories()
     }
 
     override fun onResume() {
         super.onResume()
-        updateMemoryView()
+        refreshStatus()
+        refreshMemories()
     }
 
-    private fun updateMemoryView() {
-        val prefs = getSharedPreferences("phone_ai", Context.MODE_PRIVATE)
-        val mem = prefs.getString("memories", "").orEmpty().trim()
-        memoryView.text = if (mem.isEmpty()) "Nothing saved yet. Say \"Aries, remember...\"" else mem
-    }
-
-    private fun refreshOverlay() {
-        if (AriesOverlayService.isRunning) {
-            startService(Intent(this, AriesOverlayService::class.java).apply {
-                action = "REFRESH"
-            })
+    private fun startAries() {
+        if (!Settings.canDrawOverlays(this)) {
+            toast("Allow Draw Over Apps first")
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:\$packageName")))
+            return
         }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            toast("Allow Microphone permission first")
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 42)
+            return
+        }
+        val i = Intent(this, AriesOverlayService::class.java)
+        ContextCompat.startForegroundService(this, i)
+        toast("Aries started")
+        refreshStatus()
     }
 
-    private fun toast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    private fun refreshStatus() {
+        val overlay = Settings.canDrawOverlays(this)
+        val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val acc = PhoneAgentService.instance != null
+        val key = !prefs.getString("api_key", "").isNullOrBlank()
+        val running = AriesOverlayService.isRunning
+
+        statusText.text =
+            "Running: ${yn(running)}  •  Key: ${yn(key)}\n" +
+            "Accessibility: \${yn(acc)}  •  Overlay: ${yn(overlay)}  •  Mic: ${yn(mic)}"
     }
-}
+
+    private fun refreshMemories() {
+        val m = prefs.getString("memories", "").orEmpty().trim()
+        memoryText.text = if (m.isEmpty()) "No memories saved yet. Say \"remember ...\" to Aries." else m
+    }
+
+    private fun yn(v: Boolean): String = if (v) "ON" else "OFF"
+
+    private fun makeCard(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        background = cardBg("#1E1E2E", "#313244")
+    }
+
+    private fun cardBg(fillHex: String, strokeHex: String): GradientDrawable = GradientDrawable().apply {
+        setColor(Color.parseColor(fillHex))
+        cornerRadius = dp(14).toFloat()
+        setStroke(dp(1), Color.parseColor(strokeHex))
+    }
+
+    private fun sectionLabel(title: String): TextView = TextView(this).apply {
+        text = title
+        textSize = 15f
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        setTextColor(Color.parseColor("#CDD6F4"))
+        setPadding(0, 0, 0, dp(8))
+    }
+
+    private fun makeButton(label: String, bgHex: String, textHex: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(Color.parseColor(textHex))
+            background = cardBg(bgHex, bgHex)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeSwitchRow(label: String, prefKey: String, defaultValue: Boolean): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val tv = TextView(this).apply {
+            text = label
+            textSize = 14f
+            setTextColor(Color.parseColor("#CDD6F4"))
+        }
+        val sw = Switch(this).apply {
+            isChecked = prefs.getBoolean(prefKey, defaultValue)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(prefKey, checked).apply()
+            }
+        }
+        row.addView(tv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(sw)
+        return row
+    }
+
+    private fun makeSliderRow(label: String, prefKey: String, defaultValue: Float, minVal: Float, maxVal: Float): LinearLayout {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        val current = prefs.getFloat(prefKey, defaultValue)
+        val tv = TextView(this).apply {
+            text = "$label:${"%.2f".format(current)}x"
+            textSize = 13f
+            setTextColor(Color.parseColor("#BAC2DE"))
+        }
+        val sb = SeekBar(this).apply {
+            max = 100
+            progress = (((current - minVal) / (maxVal - minVal)) * 100f).toInt().coerce
