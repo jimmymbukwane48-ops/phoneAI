@@ -14,12 +14,16 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+
+    private lateinit var memoryView: TextView
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -30,9 +34,9 @@ class MainActivity : AppCompatActivity() {
     private data class Preset(val name: String, val colorHex: String, val prompt: String)
 
     private val presets = listOf(
-        Preset("Chill", "#7C3AED", "Be chill, friendly, and casual. Keep replies super short and natural."),
-        Preset("JARVIS", "#06B6D4", "Be a sharp, calm, futuristic AI butler. Call the user boss occasionally. Keep replies concise."),
-        Preset("Dry", "#F59E0B", "Be playfully dry, witty, and mildly sarcastic, but always helpful and brief."),
+        Preset("Chill", "#7C3AED", "Be chill, friendly, and casual. Keep replies super short and natural. Never call the user boss."),
+        Preset("JARVIS", "#06B6D4", "Be a sharp, calm, futuristic AI assistant. Keep replies concise and natural. Never call the user boss."),
+        Preset("Dry", "#F59E0B", "Be playfully dry, witty, and mildly sarcastic, but always helpful and brief. Never call the user boss."),
         Preset("Minimal", "#10B981", "Ultra-short, zero fluff. Max 5 words per reply.")
     )
 
@@ -116,7 +120,7 @@ class MainActivity : AppCompatActivity() {
         val voiceBtn = Button(this).apply {
             fun syncLabel() {
                 val on = prefs.getBoolean("voice_enabled", true)
-                text = if (on) "Voice: ON (Speaks + Center Text)" else "Voice: OFF (Silent Center Text)"
+                text = if (on) "Voice: ON (Speaks + Floating Text)" else "Voice: OFF (Silent Floating Text)"
             }
             syncLabel()
             setOnClickListener {
@@ -129,7 +133,7 @@ class MainActivity : AppCompatActivity() {
         val visionBtn = Button(this).apply {
             fun syncLabel() {
                 val on = prefs.getBoolean("vision_enabled", true)
-                text = if (on) "Screenshot Vision: ON" else "Screenshot Vision: OFF"
+                text = if (on) "Smart Vision (Auto): ON" else "Smart Vision (Auto): OFF"
             }
             syncLabel()
             setOnClickListener {
@@ -155,6 +159,53 @@ class MainActivity : AppCompatActivity() {
         root.addView(visionBtn)
         root.addView(idleBtn)
 
+        // Voice tuning
+        root.addView(sectionTitle("VOICE TUNING"))
+        val currentPitch = prefs.getFloat("voice_pitch", 1.0f)
+        val pitchLabel = TextView(this).apply {
+            text = String.format(Locale.US, "Voice Pitch: %.2fx", currentPitch)
+            setTextColor(Color.WHITE)
+            textSize = 13f
+        }
+        val pitchBar = SeekBar(this).apply {
+            max = 90 // 0.60x to 1.50x
+            progress = ((currentPitch - 0.6f) * 100f).toInt().coerceIn(0, 90)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val v = 0.6f + progress / 100f
+                    pitchLabel.text = String.format(Locale.US, "Voice Pitch: %.2fx", v)
+                    prefs.edit().putFloat("voice_pitch", v).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+
+        val currentSpeed = prefs.getFloat("voice_speed", 1.05f)
+        val speedLabel = TextView(this).apply {
+            text = String.format(Locale.US, "Voice Speed: %.2fx", currentSpeed)
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        }
+        val speedBar = SeekBar(this).apply {
+            max = 90 // 0.70x to 1.60x
+            progress = ((currentSpeed - 0.7f) * 100f).toInt().coerceIn(0, 90)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val v = 0.7f + progress / 100f
+                    speedLabel.text = String.format(Locale.US, "Voice Speed: %.2fx", v)
+                    prefs.edit().putFloat("voice_speed", v).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        root.addView(pitchLabel)
+        root.addView(pitchBar)
+        root.addView(speedLabel)
+        root.addView(speedBar)
+
         // Personality
         root.addView(sectionTitle("PERSONALITY & MOOD COLOR"))
         val personalityInput = EditText(this).apply {
@@ -165,9 +216,7 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString("personality_prompt", presets[0].prompt))
         }
 
-        val presetRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (p in presets) {
             presetRow.addView(Button(this).apply {
                 text = p.name
@@ -205,6 +254,23 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // Memory viewer
+        root.addView(sectionTitle("ARIES MEMORY"))
+        memoryView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#D1D5DB"))
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+        root.addView(memoryView)
+        root.addView(Button(this).apply {
+            text = "Clear Saved Memories"
+            setOnClickListener {
+                prefs.edit().putString("memories", "").apply()
+                updateMemoryView()
+                toast("Memories cleared.")
+            }
+        })
+
         // Launch / Stop Aries
         root.addView(sectionTitle("CONTROL"))
         val controlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -231,7 +297,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     startService(intent)
                 }
-                toast("Aries is live! Check the floating orb.")
+                toast("Aries is live!")
             }
         })
         controlRow.addView(Button(this).apply {
@@ -247,7 +313,7 @@ class MainActivity : AppCompatActivity() {
         // Quick test command
         root.addView(sectionTitle("QUICK COMMAND"))
         val testInput = EditText(this).apply {
-            hint = "e.g. Open YouTube and search lofi"
+            hint = "e.g. What's my battery? or Remember..."
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#6B7280"))
         }
@@ -276,6 +342,18 @@ class MainActivity : AppCompatActivity() {
         })
 
         setContentView(scroll)
+        updateMemoryView()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateMemoryView()
+    }
+
+    private fun updateMemoryView() {
+        val prefs = getSharedPreferences("phone_ai", Context.MODE_PRIVATE)
+        val mem = prefs.getString("memories", "").orEmpty().trim()
+        memoryView.text = if (mem.isEmpty()) "Nothing saved yet. Say \"Aries, remember...\"" else mem
     }
 
     private fun refreshOverlay() {
