@@ -195,5 +195,5 @@ class PhoneAgentService : AccessibilityService() {
 
     fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
-}
     fun openRecents() = performGlobalAction(GLOBAL_ACTION_RECENTS)
+}
