@@ -69,7 +69,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
 
         private const val TEXT_MODEL = "gemini-3.5-flash-lite"
         private const val TTS_MODEL = "gemini-3.8-flash-lite-tts"
-        private const val TTS_VOICE = "Aoede"
+        private const val TTS_VOICE = "Zephyr"
         private const val MAX_STEPS = 25
 
         private const val COMPANION_PERSONA =
@@ -567,7 +567,52 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         }.start()
     }
 
+      private fun playWavFile(file: File, autoListen: Boolean) {
+        main.post {
+            try {
+                mediaPlayer?.release()
+                mediaPlayer = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    setDataSource(file.absolutePath)
+                    setOnCompletionListener {
+                        it.release()
+                        if (mediaPlayer === it) mediaPlayer = null
+                        if (autoListen && !stopRequested) {
+                            main.postDelayed({ listenForCommand() }, 200)
+                        }
+                    }
+                    prepare()
+                    start()
+                }
+            } catch (_: Exception) {
+                if (autoListen && !stopRequested) {
+                    main.postDelayed({ listenForCommand() }, 250)
+                }
+            }
+        }
+    }
+
     private fun tryGeminiTts(apiKey: String, text: String, autoListen: Boolean): Boolean {
+        val norm = text.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9 ]"), "").trim()
+        val canCache = norm.isNotEmpty() && norm.length <= 45
+        val cacheKey = Integer.toHexString(norm.hashCode())
+        val file = if (canCache) {
+            File(cacheDir, "tts_${TTS_VOICE}_$cacheKey.wav")
+        } else {
+            File(cacheDir, "aries_tts.wav")
+        }
+
+        // Instant playback (0.01s, 0 API calls) if already cached
+        if (canCache && file.exists() && file.length() > 100) {
+            playWavFile(file, autoListen)
+            return true
+        }
+
         return try {
             val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TTS_MODEL:generateContent?key=$apiKey")
             val body = JSONObject().apply {
@@ -586,8 +631,8 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
 
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8000
-                readTimeout = 15000
+                connectTimeout = 4500
+                readTimeout = 8000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
@@ -604,40 +649,14 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                 .getJSONObject("inlineData")
                 .getString("data")
 
-            val audioBytes = Base64.decode(b64, Base64.DEFAULT)
-            val file = File(cacheDir, "aries_tts.wav")
-            file.writeBytes(audioBytes)
-
-            main.post {
-                try {
-                    mediaPlayer?.release()
-                    mediaPlayer = MediaPlayer().apply {
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                        setDataSource(file.absolutePath)
-                        setOnCompletionListener {
-                            it.release()
-                            if (mediaPlayer === it) mediaPlayer = null
-                            if (autoListen && !stopRequested) {
-                                main.postDelayed({ listenForCommand() }, 250)
-                            }
-                        }
-                        prepare()
-                        start()
-                    }
-                } catch (_: Exception) {
-                    speakLocal(text, autoListen)
-                }
-            }
+            file.writeBytes(Base64.decode(b64, Base64.DEFAULT))
+            playWavFile(file, autoListen)
             true
         } catch (_: Exception) {
             false
         }
     }
+  
 
     private fun speakLocal(text: String, autoListen: Boolean) {
         main.post {
