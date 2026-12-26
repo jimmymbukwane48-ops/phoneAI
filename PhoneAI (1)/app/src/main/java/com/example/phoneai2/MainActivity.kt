@@ -1,8 +1,13 @@
 package com.example.phoneai2
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
@@ -11,264 +16,273 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var apiKeyInput: EditText
-    private lateinit var goalInput: EditText
-    private lateinit var logView: TextView
-    @Volatile private var running = false
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        toast(if (granted) "Mic permission granted!" else "Mic permission denied")
+    }
 
-    private val model = "gemini-3.5-flash-lite"
+    private data class Preset(val name: String, val colorHex: String, val prompt: String)
 
-    private val commonApps = mapOf(
-        "settings" to "com.android.settings",
-        "chrome" to "com.android.chrome",
-        "youtube" to "com.google.android.youtube",
-        "gmail" to "com.google.android.gm",
-        "maps" to "com.google.android.apps.maps",
-        "whatsapp" to "com.whatsapp",
-        "spotify" to "com.spotify.music",
-        "play store" to "com.android.vending",
-        "camera" to "com.sec.android.app.camera",
-        "clock" to "com.sec.android.app.clockpackage",
-        "calculator" to "com.sec.android.app.popupcalculator",
-        "messages" to "com.google.android.apps.messaging",
-        "phone" to "com.samsung.android.dialer"
+    private val presets = listOf(
+        Preset("Chill", "#7C3AED", "Be chill, friendly, and casual. Keep replies super short and natural."),
+        Preset("JARVIS", "#06B6D4", "Be a sharp, calm, futuristic AI butler. Call the user boss occasionally. Keep replies concise."),
+        Preset("Dry", "#F59E0B", "Be playfully dry, witty, and mildly sarcastic, but always helpful and brief."),
+        Preset("Minimal", "#10B981", "Ultra-short, zero fluff. Max 5 words per reply.")
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("phone_ai", Context.MODE_PRIVATE)
+        val density = resources.displayMetrics.density
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0D0F14"))
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 80, 48, 48)
-            setBackgroundColor(Color.parseColor("#111318"))
+            setPadding((20 * density).toInt(), (36 * density).toInt(), (20 * density).toInt(), (36 * density).toInt())
+        }
+        scroll.addView(root)
+
+        fun sectionTitle(label: String): TextView = TextView(this).apply {
+            text = label
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setPadding(0, (20 * density).toInt(), 0, (6 * density).toInt())
         }
 
-        val title = TextView(this).apply {
-            text = "PhoneAI"
-            textSize = 26f
+        val header = TextView(this).apply {
+            text = "ARIES"
+            textSize = 30f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 24)
+            letterSpacing = 0.14f
         }
+        val subtitle = TextView(this).apply {
+            text = "Your on-device AI assistant"
+            textSize = 13f
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setPadding(0, 0, 0, (16 * density).toInt())
+        }
+        root.addView(header)
+        root.addView(subtitle)
 
-        apiKeyInput = EditText(this).apply {
+        // API Key
+        root.addView(sectionTitle("GEMINI API KEY"))
+        val apiKeyInput = EditText(this).apply {
             hint = "Paste Gemini API Key"
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
+            setHintTextColor(Color.parseColor("#6B7280"))
             setText(prefs.getString("api_key", ""))
         }
+        root.addView(apiKeyInput)
 
-        val accessBtn = Button(this).apply {
+        // Permissions
+        root.addView(sectionTitle("SETUP (ONE TIME)"))
+        root.addView(Button(this).apply {
             text = "1. Enable Accessibility Service"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
-        }
+        })
+        root.addView(Button(this).apply {
+            text = "2. Allow Overlay (Orb & Center Text)"
+            setOnClickListener {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }
+        })
+        root.addView(Button(this).apply {
+            text = "3. Allow Microphone"
+            setOnClickListener {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        })
 
-        goalInput = EditText(this).apply {
-            hint = "What should I do on your phone?"
+        // Modes
+        root.addView(sectionTitle("MODES"))
+        val voiceBtn = Button(this).apply {
+            fun syncLabel() {
+                val on = prefs.getBoolean("voice_enabled", true)
+                text = if (on) "Voice: ON (Speaks + Center Text)" else "Voice: OFF (Silent Center Text)"
+            }
+            syncLabel()
+            setOnClickListener {
+                val next = !prefs.getBoolean("voice_enabled", true)
+                prefs.edit().putBoolean("voice_enabled", next).apply()
+                syncLabel()
+                refreshOverlay()
+            }
+        }
+        val visionBtn = Button(this).apply {
+            fun syncLabel() {
+                val on = prefs.getBoolean("vision_enabled", true)
+                text = if (on) "Screenshot Vision: ON" else "Screenshot Vision: OFF"
+            }
+            syncLabel()
+            setOnClickListener {
+                val next = !prefs.getBoolean("vision_enabled", true)
+                prefs.edit().putBoolean("vision_enabled", next).apply()
+                syncLabel()
+            }
+        }
+        val idleBtn = Button(this).apply {
+            fun syncLabel() {
+                val on = prefs.getBoolean("idle_wake", false)
+                text = if (on) "Idle \"Aries\" Listener: ON" else "Idle \"Aries\" Listener: OFF"
+            }
+            syncLabel()
+            setOnClickListener {
+                val next = !prefs.getBoolean("idle_wake", false)
+                prefs.edit().putBoolean("idle_wake", next).apply()
+                syncLabel()
+                refreshOverlay()
+            }
+        }
+        root.addView(voiceBtn)
+        root.addView(visionBtn)
+        root.addView(idleBtn)
+
+        // Personality
+        root.addView(sectionTitle("PERSONALITY & MOOD COLOR"))
+        val personalityInput = EditText(this).apply {
+            hint = "Describe how Aries should talk..."
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            setPadding(0, 40, 0, 20)
+            setHintTextColor(Color.parseColor("#6B7280"))
+            minLines = 2
+            setText(prefs.getString("personality_prompt", presets[0].prompt))
         }
 
-        val btnRow = LinearLayout(this).apply {
+        val presetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
+        for (p in presets) {
+            presetRow.addView(Button(this).apply {
+                text = p.name
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(4, 4, 4, 8)
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = 18 * density
+                    setColor(Color.parseColor(p.colorHex))
+                }
+                setOnClickListener {
+                    personalityInput.setText(p.prompt)
+                    prefs.edit()
+                        .putString("personality_prompt", p.prompt)
+                        .putString("accent_color", p.colorHex)
+                        .apply()
+                    refreshOverlay()
+                    toast("${p.name} mode active!")
+                }
+            })
+        }
+        root.addView(presetRow)
+        root.addView(personalityInput)
+        root.addView(Button(this).apply {
+            text = "Save Custom Personality"
+            setOnClickListener {
+                val custom = personalityInput.text.toString().trim()
+                if (custom.isNotEmpty()) {
+                    prefs.edit().putString("personality_prompt", custom).apply()
+                    refreshOverlay()
+                    toast("Personality saved!")
+                }
+            }
+        })
 
-        val runBtn = Button(this).apply {
-            text = "2. Run Task"
+        // Launch / Stop Aries
+        root.addView(sectionTitle("CONTROL"))
+        val controlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        controlRow.addView(Button(this).apply {
+            text = "Start Aries"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 val key = apiKeyInput.text.toString().trim()
-                val goal = goalInput.text.toString().trim()
                 if (key.isEmpty()) {
                     toast("Paste your Gemini API key first")
                     return@setOnClickListener
                 }
-                if (goal.isEmpty()) {
-                    toast("Type a task first")
+                prefs.edit()
+                    .putString("api_key", key)
+                    .putString("personality_prompt", personalityInput.text.toString().trim())
+                    .apply()
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    toast("Allow Overlay permission first (Step 2)")
                     return@setOnClickListener
                 }
-                if (PhoneAgentService.instance == null) {
-                    toast("Enable Accessibility Service first!")
-                    return@setOnClickListener
+                val intent = Intent(this@MainActivity, AriesOverlayService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent)
+                } else {
+                    startService(intent)
                 }
-                prefs.edit().putString("api_key", key).apply()
-                startAgent(key, goal)
+                toast("Aries is live! Check the floating orb.")
             }
-        }
-
-        val stopBtn = Button(this).apply {
-            text = "Stop"
+        })
+        controlRow.addView(Button(this).apply {
+            text = "Stop Aries"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
-                running = false
-                log("Stopped by user.")
+                stopService(Intent(this@MainActivity, AriesOverlayService::class.java))
+                toast("Aries stopped.")
             }
+        })
+        root.addView(controlRow)
+
+        // Quick test command
+        root.addView(sectionTitle("QUICK COMMAND"))
+        val testInput = EditText(this).apply {
+            hint = "e.g. Open YouTube and search lofi"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#6B7280"))
         }
-
-        btnRow.addView(runBtn)
-        btnRow.addView(stopBtn)
-
-        logView = TextView(this).apply {
-            text = "Ready."
-            setTextColor(Color.parseColor("#C7D2FE"))
-            textSize = 13f
-            setPadding(0, 32, 0, 0)
-        }
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-            addView(logView)
-        }
-
-        root.addView(title)
-        root.addView(apiKeyInput)
-        root.addView(accessBtn)
-        root.addView(goalInput)
-        root.addView(btnRow)
-        root.addView(scroll)
-        setContentView(root)
-    }
-
-    private fun startAgent(apiKey: String, goal: String) {
-        if (running) return
-        running = true
-        log("Starting: $goal")
-
-        thread {
-            val history = mutableListOf<String>()
-            val service = PhoneAgentService.instance
-
-            for (step in 1..15) {
-                if (!running || service == null) break
-
-                val (screenText, targets) = service.readScreen()
-                val action = try {
-                    askGemini(apiKey, goal, screenText, history)
-                } catch (e: Exception) {
-                    log("Error: ${e.message}")
-                    break
+        root.addView(testInput)
+        root.addView(Button(this).apply {
+            text = "Send Command to Aries"
+            setOnClickListener {
+                val goal = testInput.text.toString().trim()
+                if (goal.isEmpty()) return@setOnClickListener
+                val key = apiKeyInput.text.toString().trim()
+                if (key.isNotEmpty()) prefs.edit().putString("api_key", key).apply()
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    toast("Allow Overlay permission first")
+                    return@setOnClickListener
                 }
-
-                val act = action.optString("action")
-                log("Step $step: $action")
-
-                when (act) {
-                    "done" -> {
-                        log("DONE: ${action.optString("message")}")
-                        break
-                    }
-                    "open_app" -> {
-                        val name = action.optString("app").lowercase().trim()
-                        val pkg = commonApps[name] ?: if (name.contains(".")) name else null
-                        val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
-                        if (intent != null) {
-                            startActivity(intent)
-                            Thread.sleep(1500)
-                        } else {
-                            history.add("Could not find app: $name")
-                        }
-                    }
-                    "tap" -> targets[action.optInt("id")]?.let { service.tapElement(it) }
-                    "type" -> targets[action.optInt("id")]?.let {
-                        service.tapElement(it)
-                        Thread.sleep(350)
-                        service.typeInto(it, action.optString("text"))
-                    }
-                    "scroll" -> service.scroll(action.optString("direction", "down"))
-                    "back" -> service.goBack()
-                    "home" -> service.goHome()
-                    "wait" -> Thread.sleep(1500)
+                val intent = Intent(this@MainActivity, AriesOverlayService::class.java).apply {
+                    action = "RUN_GOAL"
+                    putExtra("goal", goal)
                 }
-
-                history.add("$step. $action")
-                Thread.sleep(1000)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent)
+                } else {
+                    startService(intent)
+                }
             }
-            running = false
-        }
+        })
+
+        setContentView(scroll)
     }
 
-    private fun askGemini(
-        apiKey: String,
-        goal: String,
-        screenText: String,
-        history: List<String>
-    ): JSONObject {
-        val systemPrompt = """
-            You control an Android phone step by step.
-            Reply with ONLY one JSON object matching one of these actions:
-            - {"action": "open_app", "app": "<app name>", "reason": "<short>"}
-            - {"action": "tap", "id": <int>, "reason": "<short>"}
-            - {"action": "type", "id": <int>, "text": "<string>", "reason": "<short>"}
-            - {"action": "scroll", "direction": "up"|"down", "reason": "<short>"}
-            - {"action": "back", "reason": "<short>"}
-            - {"action": "home", "reason": "<short>"}
-            - {"action": "wait", "reason": "<short>"}
-            - {"action": "done", "message": "<summary>"}
-        """.trimIndent()
-
-        val userPrompt = "Goal: $goal\nPrevious steps:\n" +
-            (if (history.isEmpty()) "None" else history.takeLast(8).joinToString("\n")) +
-            "\n\n$screenText"
-
-        val body = JSONObject().apply {
-            put("system_instruction", JSONObject().apply {
-                put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+    private fun refreshOverlay() {
+        if (AriesOverlayService.isRunning) {
+            startService(Intent(this, AriesOverlayService::class.java).apply {
+                action = "REFRESH"
             })
-            put("contents", JSONArray().put(JSONObject().apply {
-                put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
-            }))
-            put("generationConfig", JSONObject().apply {
-                put("responseMimeType", "application/json")
-                put("temperature", 0.0)
-            })
-        }
-
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/json")
-            doOutput = true
-            connectTimeout = 15000
-            readTimeout = 20000
-        }
-
-        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-        val code = conn.responseCode
-        val responseText = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            .bufferedReader().use { it.readText() }
-
-        if (code !in 200..299) throw RuntimeException("HTTP $code: $responseText")
-
-        val json = JSONObject(responseText)
-        val text = json.getJSONArray("candidates")
-            .getJSONObject(0)
-            .getJSONObject("content")
-            .getJSONArray("parts")
-            .getJSONObject(0)
-            .getString("text")
-
-        return JSONObject(text)
-    }
-
-    private fun log(msg: String) {
-        runOnUiThread {
-            logView.append("\n$msg")
         }
     }
 
