@@ -488,9 +488,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                         } else {
                             val matcher = wakeRegex.matcher(heard)
                             if (matcher.find()) {
-                val after = heard.substring(matcher.end()).trim(' ', ',', '.', '!', '?')
-
-    
+                                val after = heard.substring(matcher.end()).trim(' ', ',', '.', '!', '?')
                                 if (after.length >= 2) {
                                     handleUserText(after)
                                 } else {
@@ -712,8 +710,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     return@Thread
                 }
 
-     showActionTag(if (reply.isNotEmpty()) reply.take(28) else "on it")
-          
+                showActionTag(if (reply.isNotEmpty()) reply.take(28) else "on it")
 
                 val resultMsg = runPhoneLoop(apiKey, text)
                 addChat("User: $text", "Aries: $resultMsg")
@@ -810,33 +807,33 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             }
             lower.contains("previous song") || lower.contains("last song") -> {
                 sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS); showActionTag("previous"); return true
-            }lower.startsWith("search youtube for ") -> {
-    val q = original.substring(19).trim()
-    if (q.isNotEmpty()) { searchYouTube(q); showActionTag("youtube: $q"); return true }
-}
-lower.startsWith("search play store for ") -> {
-    val q = original.substring(22).trim()
-    if (q.isNotEmpty()) { searchPlayStore(q); showActionTag("play store: $q"); return true }
-}
-lower.startsWith("search google for ") -> {
-    val q = original.substring(18).trim()
-    val enc = URLEncoder.encode(q, "UTF-8")
-    if (q.isNotEmpty()) { openUrl("https://www.google.com/search?q=$enc"); showActionTag("google: $q"); return true }
-}
-lower.startsWith("google ") -> {
-    val q = original.substring(7).trim()
-    val enc = URLEncoder.encode(q, "UTF-8")
-    if (q.isNotEmpty()) { openUrl("https://www.google.com/search?q=$enc"); showActionTag("google: $q"); return true }
-}
-lower.startsWith("search music for ") || lower.startsWith("search spotify for ") -> {
-    val q = original.substringAfter(" for ").trim()
-    if (q.isNotEmpty()) { searchMusic(q); showActionTag("music: $q"); return true }
-}
-lower.startsWith("directions to ") -> {
-    val q = original.substring(14).trim()
-    if (q.isNotEmpty()) { mapsAction(q, directions = true); showActionTag("directions: $q"); return true }
-}
-
+            }
+            lower.startsWith("search youtube for ") -> {
+                val q = original.substring(19).trim()
+                if (q.isNotEmpty()) { searchYouTube(q); showActionTag("youtube: $q"); return true }
+            }
+            lower.startsWith("search play store for ") -> {
+                val q = original.substring(22).trim()
+                if (q.isNotEmpty()) { searchPlayStore(q); showActionTag("play store: $q"); return true }
+            }
+            lower.startsWith("search google for ") -> {
+                val q = original.substring(18).trim()
+                val enc = URLEncoder.encode(q, "UTF-8")
+                if (q.isNotEmpty()) { openUrl("https://www.google.com/search?q=$enc"); showActionTag("google: $q"); return true }
+            }
+            lower.startsWith("google ") -> {
+                val q = original.substring(7).trim()
+                val enc = URLEncoder.encode(q, "UTF-8")
+                if (q.isNotEmpty()) { openUrl("https://www.google.com/search?q=$enc"); showActionTag("google: $q"); return true }
+            }
+            lower.startsWith("search music for ") || lower.startsWith("search spotify for ") -> {
+                val q = original.substringAfter(" for ").trim()
+                if (q.isNotEmpty()) { searchMusic(q); showActionTag("music: $q"); return true }
+            }
+            lower.startsWith("directions to ") -> {
+                val q = original.substring(14).trim()
+                if (q.isNotEmpty()) { mapsAction(q, directions = true); showActionTag("directions: $q"); return true }
+            }
             lower.startsWith("open ") -> {
                 val appName = original.substring(5).trim()
                 val intent = findAppIntent(appName)
@@ -1281,90 +1278,4 @@ lower.startsWith("directions to ") -> {
             - {"action":"long_press","id":3}
             - {"action":"tap_xy","x_pct":50,"y_pct":50}
             - {"action":"long_press_xy","x_pct":50,"y_pct":50}
-            - {"action":"type","id":4,"text":"hello"}
-            - {"action":"press_enter"}
-            - {"action":"scroll","direction":"up"|"down"|"left"|"right"}
-            - {"action":"back"} | {"action":"home"} | {"action":"recents"} | {"action":"notifications"} | {"action":"quick_settings"} | {"action":"wait"}
-            - {"action":"confirm","prompt":"Send this message?"}   (ONLY for deleting items or sending messages; NEVER for calls)
-            - {"action":"done","say":"Short casual confirmation"}
-            - {"action":"fail","say":"Short reason"}
-
-            If a previous step returned false or NOT FOUND, try a different element, scroll, or use tap_xy from the screenshot.
-        """.trimIndent()
-
-        val raw = callGemini(apiKey, prompt, screenshotB64)
-        return parseJson(raw)
-    }
-
-       private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
-        val parts = JSONArray().put(JSONObject().put("text", prompt))
-        if (!imageB64.isNullOrEmpty()) {
-            parts.put(JSONObject().apply {
-                put("inlineData", JSONObject().apply {
-                    put("mimeType", "image/jpeg")
-                    put("data", imageB64)
-                })
-            })
-        }
-
-        val body = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            put("generationConfig", JSONObject().put("temperature", 0.2))
-        }
-
-        var lastCode = 0
-        for (attempt in 1..3) {
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10000
-                readTimeout = 20000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-            lastCode = conn.responseCode
-            val stream = if (lastCode in 200..299) conn.inputStream else conn.errorStream
-            val resp = BufferedReader(InputStreamReader(stream)).use { it.readText() }
-            if (lastCode in 200..299) {
-                val json = JSONObject(resp)
-                return json.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-            }
-            if (lastCode == 429 && attempt < 3) {
-                showActionTag("cooling down...")
-                Thread.sleep(4000L * attempt)
-                continue
-            }
-            break
-        }
-        throw RuntimeException("API $lastCode")
-    }
-
-
-        val json = JSONObject(resp)
-        return json.getJSONArray("candidates")
-            .getJSONObject(0)
-            .getJSONObject("content")
-            .getJSONArray("parts")
-            .getJSONObject(0)
-            .getString("text")
-    }
-
-    private fun parseJson(raw: String): JSONObject? {
-        return try {
-            val start = raw.indexOf('{')
-            val end = raw.lastIndexOf('}')
-            if (start == -1 || end <= start) return null
-            JSONObject(raw.substring(start, end + 1))
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-}
+            - {"action":"type","id":4,"
