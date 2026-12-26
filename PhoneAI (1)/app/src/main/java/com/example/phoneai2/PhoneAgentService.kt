@@ -6,227 +6,318 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class PhoneAgentService : AccessibilityService() {
 
     companion object {
         var instance: PhoneAgentService? = null
-            private set
     }
+
+    private data class CachedElement(
+        val rect: Rect,
+        val editable: Boolean,
+        val clickable: Boolean,
+        val label: String
+    )
+
+    private val elements = HashMap<Int, CachedElement>()
+    private val nodeMap = HashMap<Int, AccessibilityNodeInfo>()
+    private val shotExecutor = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Driven on demand by AriesOverlayService
+    }
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        instance = null
+        if (instance === this) instance = null
+        clearCache()
+        shotExecutor.shutdownNow()
         super.onDestroy()
     }
 
-    data class ScreenElement(
-        val id: Int,
-        val description: String,
-        val node: AccessibilityNodeInfo,
-        val cx: Int,
-        val cy: Int
-    )
+    private fun clearCache() {
+        elements.clear()
+        nodeMap.clear()
+    }
 
-    fun readScreen(): Pair<String, Map<Int, ScreenElement>> {
-        val root = rootInActiveWindow ?: return Pair("No active window", emptyMap())
-        val currentApp = root.packageName?.toString() ?: "unknown"
-        val elements = mutableMapOf<Int, ScreenElement>()
-        val lines = mutableListOf<String>()
-        var idx = 1
+    fun readScreen(): String {
+        val root = rootInActiveWindow ?: return "(no active window)"
+        clearCache()
 
-        fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || idx > 140) return
+        val lines = ArrayList<String>()
+        var nextId = 1
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 28 || nextId > 90) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val onScreen = rect.width() > 0 && rect.height() > 0
 
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val resId = node.viewIdResourceName?.substringAfter("/") ?: ""
-            val clickable = node.isClickable
-            val editable = node.isEditable
-            val checkable = node.isCheckable
-            val checked = node.isChecked
+            val hint = node.hintText?.toString()?.trim().orEmpty()
+            val label = when {
+                text.isNotEmpty() -> text
+                desc.isNotEmpty() -> desc
+                hint.isNotEmpty() -> "hint:$hint"
+                else -> ""
+            }
 
-            if (text.isNotEmpty() || desc.isNotEmpty() || clickable || editable || checkable) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                val label = text.ifEmpty { desc.ifEmpty { resId } }
+            val interactive = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+            if (onScreen && (interactive || label.isNotEmpty())) {
+                val id = nextId++
+                elements[id] = CachedElement(
+                    rect = Rect(rect),
+                    editable = node.isEditable,
+                    clickable = node.isClickable,
+                    label = label.take(60)
+                )
+                nodeMap[id] = node
 
-                if (rect.width() > 0 && rect.height() > 0 && label.isNotEmpty()) {
-                    val kind = when {
-                        editable -> "input"
-                        checkable -> "switch"
-                        clickable -> "button"
-                        else -> "label"
-                    }
-                    val state = if (checkable) if (checked) " [ON]" else " [OFF]" else ""
-                    val line = "[$idx] $kind: $label$state"
-
-                    elements[idx] = ScreenElement(idx, line, node, rect.centerX(), rect.centerY())
-                    lines.add(line)
-                    idx++
-                }
+                val flags = ArrayList<String>()
+                if (node.isEditable) flags.add("input")
+                if (node.isClickable) flags.add("tap")
+                if (node.isLongClickable) flags.add("hold")
+                if (node.isChecked) flags.add("checked")
+                val tag = if (flags.isEmpty()) "" else " (${flags.joinToString(",")})"
+                val shown = if (label.isEmpty()) node.className?.toString()?.substringAfterLast('.') ?: "view" else label
+                lines.add("[$id] ${shown.take(60)}$tag")
             }
 
             for (i in 0 until node.childCount) {
-                walk(node.getChild(i))
+                walk(node.getChild(i), depth + 1)
             }
         }
 
-        walk(root)
-        return Pair("Current app: $currentApp\n" + lines.joinToString("\n"), elements)
+        walk(root, 0)
+        return if (lines.isEmpty()) "(screen has no readable elements)" else lines.joinToString("\n")
+    }
+
+    fun tapElement(id: Int): Boolean {
+        val cached = elements[id] ?: return false
+        val node = nodeMap[id]
+        if (node != null && cached.clickable) {
+            try {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            } catch (_: Exception) {}
+        }
+        return tapPoint(cached.rect.exactCenterX(), cached.rect.exactCenterY())
+    }
+
+    fun longPressElement(id: Int): Boolean {
+        val cached = elements[id] ?: return false
+        val node = nodeMap[id]
+        if (node != null) {
+            try {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+            } catch (_: Exception) {}
+        }
+        return longPressPoint(cached.rect.exactCenterX(), cached.rect.exactCenterY())
+    }
+
+    fun tapPercent(xPct: Float, yPct: Float): Boolean {
+        val dm = resources.displayMetrics
+        val x = (xPct.coerceIn(0f, 100f) / 100f) * dm.widthPixels
+        val y = (yPct.coerceIn(0f, 100f) / 100f) * dm.heightPixels
+        return tapPoint(x, y)
+    }
+
+    fun longPressAt(xPct: Float, yPct: Float): Boolean {
+        val dm = resources.displayMetrics
+        val x = (xPct.coerceIn(0f, 100f) / 100f) * dm.widthPixels
+        val y = (yPct.coerceIn(0f, 100f) / 100f) * dm.heightPixels
+        return longPressPoint(x, y)
+    }
+
+    private fun tapPoint(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 55)
+        return dispatchAndWait(GestureDescription.Builder().addStroke(stroke).build())
+    }
+
+    private fun longPressPoint(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 650)
+        return dispatchAndWait(GestureDescription.Builder().addStroke(stroke).build())
+    }
+
+    fun typeInto(id: Int, text: String): Boolean {
+        var target = nodeMap[id]
+        if (target == null || !target.isEditable) {
+            target = findFocusedEditable(rootInActiveWindow) ?: return false
+        }
+
+        try {
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val rect = Rect()
+            target.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                tapPoint(rect.exactCenterX(), rect.exactCenterY())
+                Thread.sleep(150)
+            }
+        } catch (_: Exception) {}
+
+        // Ghost typing effect (character by character)
+        return try {
+            var current = ""
+            for (ch in text) {
+                current += ch
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current)
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                Thread.sleep(30)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun findFocusedEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable && (node.isFocused || node.isAccessibilityFocused)) return node
+        for (i in 0 until node.childCount) {
+            val found = findFocusedEditable(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    fun pressEnter(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = findFocusedEditable(root)
+        if (focused != null) {
+            try {
+                return focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } catch (_: Exception) {}
+        }
+        return false
+    }
+
+    fun scroll(direction: String): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val path = Path()
+
+        when (direction.lowercase()) {
+            "down" -> {
+                path.moveTo(w * 0.5f, h * 0.78f)
+                path.lineTo(w * 0.5f, h * 0.24f)
+            }
+            "up" -> {
+                path.moveTo(w * 0.5f, h * 0.24f)
+                path.lineTo(w * 0.5f, h * 0.78f)
+            }
+            "left" -> {
+                path.moveTo(w * 0.85f, h * 0.5f)
+                path.lineTo(w * 0.15f, h * 0.5f)
+            }
+            "right" -> {
+                path.moveTo(w * 0.15f, h * 0.5f)
+                path.lineTo(w * 0.85f, h * 0.5f)
+            }
+            else -> return false
+        }
+
+        val stroke = GestureDescription.StrokeDescription(path, 0, 320)
+        return dispatchAndWait(GestureDescription.Builder().addStroke(stroke).build())
+    }
+
+    fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    fun openRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+
+    fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+
+    fun openQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+
+    private fun dispatchAndWait(gesture: GestureDescription): Boolean {
+        val latch = CountDownLatch(1)
+        var ok = false
+        main.post {
+            val started = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        ok = true
+                        latch.countDown()
+                    }
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        ok = false
+                        latch.countDown()
+                    }
+                },
+                null
+            )
+            if (!started) latch.countDown()
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        return ok
     }
 
     fun captureScreenshotBase64(): String? {
-        var resultBase64: String? = null
         val latch = CountDownLatch(1)
+        var encoded: String? = null
 
-        try {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        try {
-                            val hwBuffer = screenshot.hardwareBuffer
-                            val colorSpace = screenshot.colorSpace
-                            val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
-                            if (hwBitmap != null) {
-                                val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                val maxW = 720
-                                val scaled = if (softBitmap.width > maxW) {
-                                    val ratio = maxW.toFloat() / softBitmap.width
-                                    Bitmap.createScaledBitmap(
-                                        softBitmap,
-                                        maxW,
-                                        (softBitmap.height * ratio).toInt(),
-                                        true
-                                    )
-                                } else {
-                                    softBitmap
-                                }
-                                val out = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 60, out)
-                                resultBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                                if (scaled != softBitmap) scaled.recycle()
-                                softBitmap.recycle()
-                                hwBitmap.recycle()
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            shotExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    try {
+                        val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                        screenshot.hardwareBuffer.close()
+                        if (hw != null) {
+                            val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                            hw.recycle()
+                            val maxW = 720
+                            val scaled = if (soft.width > maxW) {
+                                val h = (soft.height * (maxW.toFloat() / soft.width)).toInt()
+                                Bitmap.createScaledBitmap(soft, maxW, h, true).also { soft.recycle() }
+                            } else {
+                                soft
                             }
-                            hwBuffer.close()
-                        } catch (_: Exception) {
-                        } finally {
-                            latch.countDown()
+                            val baos = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos)
+                            scaled.recycle()
+                            encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                         }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
+                    } catch (_: Exception) {
+                        encoded = null
+                    } finally {
                         latch.countDown()
                     }
                 }
-            )
-            latch.await(2500L, TimeUnit.MILLISECONDS)
-        } catch (_: Exception) {
-            return null
-        }
 
-        return resultBase64
-    }
-
-    fun tapElement(el: ScreenElement) {
-        if (el.node.isClickable && el.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            return
-        }
-        tapAt(el.cx.toFloat(), el.cy.toFloat())
-    }
-
-    fun longPressElement(el: ScreenElement) {
-        if (el.node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return
-        longPressAt(el.cx.toFloat(), el.cy.toFloat())
-    }
-
-    fun tapPercent(xPct: Double, yPct: Double) {
-        val m = resources.displayMetrics
-        val x = (xPct.coerceIn(0.0, 100.0) / 100.0 * m.widthPixels).toFloat()
-        val y = (yPct.coerceIn(0.0, 100.0) / 100.0 * m.heightPixels).toFloat()
-        tapAt(x, y)
-    }
-
-    fun typeInto(el: ScreenElement, text: String) {
-        el.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val built = StringBuilder()
-        for (ch in text) {
-            built.append(ch)
-            val args = Bundle().apply {
-                putCharSequence(
-                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                    built.toString()
-                )
+                override fun onFailure(errorCode: Int) {
+                    latch.countDown()
+                }
             }
-            el.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            Thread.sleep(30)
-        }
+        )
+
+        latch.await(4, TimeUnit.SECONDS)
+        return encoded
     }
-
-    fun pressEnter(el: ScreenElement? = null) {
-        val target = el?.node ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        target?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-    }
-
-    fun tapAt(x: Float, y: Float) {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 90))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    fun longPressAt(x: Float, y: Float) {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 700))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    fun scroll(direction: String) {
-        val m = resources.displayMetrics
-        val w = m.widthPixels.toFloat()
-        val h = m.heightPixels.toFloat()
-
-        val (sx, sy, ex, ey) = when (direction.lowercase()) {
-            "up" -> listOf(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f)
-            "left" -> listOf(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f)
-            "right" -> listOf(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f)
-            else -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f) // down
-        }
-
-        val path = Path().apply {
-            moveTo(sx, sy)
-            lineTo(ex, ey)
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
-    fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
-    fun openRecents() = performGlobalAction(GLOBAL_ACTION_RECENTS)
-    fun openNotifications() = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-    fun openQuickSettings() = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
 }
