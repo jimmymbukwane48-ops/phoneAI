@@ -9,23 +9,31 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.AlarmClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.text.Html
 import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
@@ -37,199 +45,189 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
-import kotlin.math.abs
+import java.util.regex.Pattern
 
-class AriesOverlayService : Service() {
+class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
-        var isRunning = false
-            private set
-        const val CHANNEL_ID = "aries_idle_channel"
+        const val CHANNEL_ID = "aries_overlay_channel"
         const val NOTIF_ID = 101
+        const val ACTION_RUN_COMMAND = "com.example.phoneai2.RUN_COMMAND"
+        const val EXTRA_COMMAND = "command"
+
+        private const val TEXT_MODEL = "gemini-3.5-flash-lite"
+        private const val TTS_MODEL = "gemini-3.8-flash-lite-tts"
+        private const val TTS_VOICE = "Aoede"
+        private const val MAX_STEPS = 25
 
         private const val COMPANION_PERSONA =
-            "You are Aries, a sharp, warm, witty female AI companion who lives on the user's phone. " +
-            "Talk like a real, chill close friend—casual, expressive, a little playful, genuinely caring, and concise (1-2 short sentences). " +
-            "Never sound robotic, never repeat filler phrases, and never call the user boss."
+            "You are Aries, a sharp, warm, witty, chill female AI companion living on the user's Android phone. " +
+            "Speak naturally in 1-2 short sentences. Never call the user 'boss'. " +
+            "When executing a phone task, be concise and just get it done without narrating every single step."
+
+        var isRunning = false
     }
 
+    private lateinit var prefs: SharedPreferences
     private lateinit var wm: WindowManager
-    private lateinit var orbView: TextView
-    private lateinit var centerHud: TextView
-    private lateinit var confirmRow: LinearLayout
-    private lateinit var confirmYesBtn: Button
-    private lateinit var confirmNoBtn: Button
-    private lateinit var orbParams: WindowManager.LayoutParams
-    private lateinit var hudParams: WindowManager.LayoutParams
-    private lateinit var confirmParams: WindowManager.LayoutParams
+    private val main = Handler(Looper.getMainLooper())
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var speechRecognizer: SpeechRecognizer? = null
+    private var orbView: View? = null
+    private var orbParams: WindowManager.LayoutParams? = null
+    private var orbAnimator: ObjectAnimator? = null
+    private var hudView: TextView? = null
+    private var confirmLayout: LinearLayout? = null
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var mediaPlayer: MediaPlayer? = null
-    private var orbAnimator: ObjectAnimator? = null
-    private var typeRunnable: Runnable? = null
+    private var recognizer: SpeechRecognizer? = null
 
-    private val recentChat = mutableListOf<String>()
-    @Volatile private var agentRunning = false
-    @Volatile private var listeningActive = false
-    @Volatile private var awaitingCommand = false
+    private var isBusy = false
+    private var isListening = false
+    private var awaitingWakeCommand = false
+    private var stopRequested = false
+    private var torchOn = false
+    private var typewriterRunnable: Runnable? = null
 
-    private val model = "gemini-3.5-flash-lite"
-    private val ttsModel = "gemini-3.8-flash-lite-tts"
-    private val voiceName = "Aoede" // Try: Callirrhoe, Despina, Zephyr, Leda, Sulafat
-
-    private val commonApps = mapOf(
-        "settings" to "com.android.settings",
-        "chrome" to "com.android.chrome",
-        "youtube" to "com.google.android.youtube",
-        "gmail" to "com.google.android.gm",
-        "maps" to "com.google.android.apps.maps",
-        "whatsapp" to "com.whatsapp",
-        "discord" to "com.discord",
-        "spotify" to "com.spotify.music",
-        "play store" to "com.android.vending",
-        "camera" to "com.sec.android.app.camera",
-        "clock" to "com.sec.android.app.clockpackage",
-        "calculator" to "com.sec.android.app.popupcalculator",
-        "messages" to "com.google.android.apps.messaging",
-        "phone" to "com.samsung.android.dialer",
-        "tiktok" to "com.zhiliaoapp.musically",
-        "instagram" to "com.instagram.android",
-        "capcut" to "com.lemon.lvoverseas",
-        "roblox" to "com.roblox.client",
-        "snapchat" to "com.snapchat.android",
-        "telegram" to "org.telegram.messenger",
-        "facebook" to "com.facebook.katana",
-        "twitter" to "com.twitter.android",
-        "x" to "com.twitter.android",
-        "netflix" to "com.netflix.mediaclient",
-        "reddit" to "com.reddit.frontpage",
-        "gallery" to "com.sec.android.gallery3d",
-        "files" to "com.sec.android.app.myfiles",
-        "calendar" to "com.samsung.android.calendar",
-        "notes" to "com.samsung.android.app.notes"
-    )
-
-    override fun onBind(intent: Intent?): IBinder? = null
+    private val recentChat = ArrayList<String>()
+    private val wakeRegex = Pattern.compile("\\b(aries|eris|airys|area)\\b", Pattern.CASE_INSENSITIVE)
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        prefs = getSharedPreferences("phone_ai", Context.MODE_PRIVATE)
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        tts = TextToSpeech(this, this)
 
-        startForegroundNotification()
-        initTts()
-        createOverlays()
-        setOrbState("idle")
-        startIdleLoopIfEnabled()
+        createNotificationChannel()
+        val notif = buildNotification("Aries is ready")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+
+        setupOrb()
+        setupHud()
+        setupRecognizer()
+        startIdleWakeIfEnabled()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        applyTheme()
-        when (intent?.action) {
-            "RUN_GOAL" -> {
-                val goal = intent.getStringExtra("goal").orEmpty().trim()
-                if (goal.isNotEmpty()) routeAndRun(goal)
-            }
-            "STOP" -> {
-                agentRunning = false
-                awaitingCommand = false
-                setOrbState("idle")
-                showHud("*stopped*", italic = true, autoHideMs = 1000)
-                speak("Okay, stopping.")
-            }
-            "REFRESH" -> {
-                applyTheme()
-                startIdleLoopIfEnabled()
+        if (intent?.action == ACTION_RUN_COMMAND) {
+            val cmd = intent.getStringExtra(EXTRA_COMMAND)?.trim()
+            if (!cmd.isNullOrEmpty()) {
+                handleUserText(cmd)
             }
         }
         return START_STICKY
     }
 
-    private fun startForegroundNotification() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Aries Idle Listener",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    override fun onDestroy() {
+        isRunning = false
+        stopRequested = true
+        main.removeCallbacksAndMessages(null)
+        orbAnimator?.cancel()
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        try { mediaPlayer?.release() } catch (_: Exception) {}
+        try { tts?.shutdown() } catch (_: Exception) {}
+        try { orbView?.let { wm.removeView(it) } } catch (_: Exception) {}
+        try { hudView?.let { wm.removeView(it) } } catch (_: Exception) {}
+        hideConfirm()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.US
+            pickFemaleLocalVoice()
+            ttsReady = true
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    if (utteranceId == "listen_after") {
+                        main.postDelayed({ listenForCommand() }, 250)
+                    }
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    if (utteranceId == "listen_after") {
+                        main.postDelayed({ listenForCommand() }, 250)
+                    }
+                }
+            })
         }
-        val notif = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Aries is around")
-            .setContentText("Tap the orb or say \"Aries\"")
-            .setSmallIcon(android.R.drawable.sym_def_app_icon)
+    }
+
+    private fun pickFemaleLocalVoice() {
+        try {
+            val voices = tts?.voices ?: return
+            val female = voices.firstOrNull { v ->
+                v.locale.language == "en" &&
+                    (v.name.contains("female", true) ||
+                     v.name.contains("sfg", true) ||
+                     v.name.contains("tpf", true) ||
+                     v.name.contains("iom", true) ||
+                     v.name.contains("iog", true))
+            }
+            if (female != null) tts?.voice = female
+        } catch (_: Exception) {}
+    }
+
+    // ---------------------------------------------------------
+    // Notification & Floating UI
+    // ---------------------------------------------------------
+
+    private fun createNotificationChannel() {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ch = NotificationChannel(CHANNEL_ID, "Aries Overlay", NotificationManager.IMPORTANCE_LOW)
+        mgr.createNotificationChannel(ch)
+    }
+
+    private fun buildNotification(text: String): Notification {
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Aries")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
-        startForeground(NOTIF_ID, notif)
     }
 
-    private fun initTts() {
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.getDefault()
-                try {
-                    val femaleVoice = tts?.voices?.firstOrNull { v ->
-                        val n = v.name.lowercase(Locale.getDefault())
-                        v.locale.language == Locale.getDefault().language &&
-                            (n.contains("female") || n.contains("sfg") || n.contains("tpd") ||
-                                n.contains("ena") || n.contains("eng-gbr-f") || n.contains("usa-f"))
-                    }
-                    if (femaleVoice != null) tts?.voice = femaleVoice
-                } catch (_: Exception) {}
-                ttsReady = true
-            }
-        }
-    }
-
-    private fun getPrefs() = getSharedPreferences("phone_ai", Context.MODE_PRIVATE)
-
-    private fun getAccentColor(): Int {
-        return try {
-            Color.parseColor(getPrefs().getString("accent_color", "#EC4899"))
-        } catch (_: Exception) {
-            Color.parseColor("#EC4899")
-        }
-    }
-
-    private fun createOverlays() {
-        val density = resources.displayMetrics.density
-        val orbSize = (54 * density).toInt()
-
-        orbView = TextView(this).apply {
-            text = "A"
-            textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
+    private fun setupOrb() {
+        val size = dp(56)
+        val view = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#E6111318"))
-                setStroke((2.5f * density).toInt(), getAccentColor())
+                setColor(Color.parseColor("#CC1E1E2E"))
+                setStroke(dp(2), Color.parseColor("#89B4FA"))
             }
+            elevation = dp(8).toFloat()
         }
 
-        orbParams = WindowManager.LayoutParams(
-            orbSize, orbSize,
+        val params = WindowManager.LayoutParams(
+            size, size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 420
+            x = dp(20)
+            y = dp(220)
         }
 
         var startX = 0
@@ -238,23 +236,23 @@ class AriesOverlayService : Service() {
         var touchY = 0f
         var moved = false
 
-        orbView.setOnTouchListener { _, event ->
-            when (event.action) {
+        view.setOnTouchListener { _, e ->
+            when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = orbParams.x
-                    startY = orbParams.y
-                    touchX = event.rawX
-                    touchY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    touchX = e.rawX
+                    touchY = e.rawY
                     moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
-                    orbParams.x = startX + dx
-                    orbParams.y = startY + dy
-                    wm.updateViewLayout(orbView, orbParams)
+                    val dx = (e.rawX - touchX).toInt()
+                    val dy = (e.rawY - touchY).toInt()
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true
+                    params.x = startX + dx
+                    params.y = startY + dy
+                    try { wm.updateViewLayout(view, params) } catch (_: Exception) {}
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -265,19 +263,66 @@ class AriesOverlayService : Service() {
             }
         }
 
-        centerHud = TextView(this).apply {
-            text = ""
-            textSize = 20f
+        orbView = view
+        orbParams = params
+        wm.addView(view, params)
+        setOrbState("idle")
+    }
+
+    private fun onOrbTapped() {
+        if (isBusy) {
+            stopRequested = true
+            isBusy = false
+            showHud("<i>stopped</i>", autoHideMs = 1500)
+            setOrbState("idle")
+            startIdleWakeIfEnabled()
+            return
+        }
+        awaitingWakeCommand = true
+        speakAndMaybeListen("Yeah?", listenAfter = true)
+    }
+
+    private fun setOrbState(state: String) {
+        main.post {
+            val view = orbView ?: return@post
+            orbAnimator?.cancel()
+
+            val strokeColor = when (state) {
+                "listening" -> Color.parseColor("#A6E3A1")
+                "thinking" -> Color.parseColor("#F9E2AF")
+                else -> Color.parseColor("#89B4FA")
+            }
+            (view.background as? GradientDrawable)?.setStroke(dp(3), strokeColor)
+
+            val scale = if (state == "listening") 1.18f else if (state == "thinking") 1.10f else 1.04f
+            val dur = if (state == "listening") 550L else if (state == "thinking") 420L else 1400L
+
+            orbAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                view,
+                PropertyValuesHolder.ofFloat("scaleX", 1f, scale),
+                PropertyValuesHolder.ofFloat("scaleY", 1f, scale)
+            ).apply {
+                duration = dur
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        }
+    }
+
+    private fun setupHud() {
+        val tv = TextView(this).apply {
             setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
-            alpha = 0f
+            setShadowLayer(12f, 0f, 3f, Color.parseColor("#EE000000"))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
             visibility = View.GONE
-            setShadowLayer(16f, 0f, 3f, Color.BLACK)
-            setPadding((16 * density).toInt(), (8 * density).toInt(), (16 * density).toInt(), (8 * density).toInt())
         }
 
-        hudParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.88).toInt(),
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
@@ -286,475 +331,526 @@ class AriesOverlayService : Service() {
             gravity = Gravity.CENTER
         }
 
-        confirmRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-        }
-        confirmYesBtn = Button(this).apply {
-            text = "Yes"
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = 20 * density
-                setColor(Color.parseColor("#10B981"))
-            }
-        }
-        confirmNoBtn = Button(this).apply {
-            text = "No"
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = 20 * density
-                setColor(Color.parseColor("#EF4444"))
-            }
-        }
-        val btnParams = LinearLayout.LayoutParams((96 * density).toInt(), (42 * density).toInt()).apply {
-            setMargins((8 * density).toInt(), 0, (8 * density).toInt(), 0)
-        }
-        confirmRow.addView(confirmYesBtn, btnParams)
-        confirmRow.addView(confirmNoBtn, btnParams)
-
-        confirmParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-            y = (72 * density).toInt()
-        }
-
-        wm.addView(orbView, orbParams)
-        wm.addView(centerHud, hudParams)
-        wm.addView(confirmRow, confirmParams)
+        hudView = tv
+        wm.addView(tv, params)
     }
 
-    private fun setOrbState(state: String) {
-        mainHandler.post {
-            orbAnimator?.cancel()
-            val (scaleMax, duration, strokeWidth) = when (state) {
-                "listening" -> Triple(1.18f, 550L, 4f)
-                "thinking" -> Triple(1.10f, 380L, 3.5f)
-                else -> Triple(1.06f, 1800L, 2.5f)
-            }
-            val density = resources.displayMetrics.density
-            (orbView.background as? GradientDrawable)?.setStroke((strokeWidth * density).toInt(), getAccentColor())
-            val sx = PropertyValuesHolder.ofFloat("scaleX", 1f, scaleMax)
-            val sy = PropertyValuesHolder.ofFloat("scaleY", 1f, scaleMax)
-            orbAnimator = ObjectAnimator.ofPropertyValuesHolder(orbView, sx, sy).apply {
-                this.duration = duration
-                repeatCount = ValueAnimator.INFINITE
-                repeatMode = ValueAnimator.REVERSE
-                start()
-            }
-        }
-    }
+    private fun showHud(text: String, typewriter: Boolean = false, autoHideMs: Long = 3500) {
+        main.post {
+            val tv = hudView ?: return@post
+            typewriterRunnable?.let { main.removeCallbacks(it) }
+            tv.visibility = View.VISIBLE
 
-    private fun applyTheme() {
-        mainHandler.post {
-            val density = resources.displayMetrics.density
-            (orbView.background as? GradientDrawable)?.setStroke((2.5f * density).toInt(), getAccentColor())
-        }
-    }
-
-    private fun onOrbTapped() {
-        if (agentRunning) {
-            agentRunning = false
-            awaitingCommand = false
-            setOrbState("idle")
-            showHud("*stopped*", italic = true, autoHideMs = 900)
-            speak("Stopped.")
-            return
-        }
-        awaitingCommand = true
-        setOrbState("listening")
-        showHud("Yeah?")
-        speak("Yeah?")
-        mainHandler.postDelayed({ startListeningOnce() }, 650)
-    }
-
-    private val hideHudRunnable = Runnable {
-        centerHud.animate().alpha(0f).setDuration(250).withEndAction {
-            centerHud.visibility = View.GONE
-            centerHud.text = ""
-        }.start()
-    }
-
-    private fun showHud(text: String, italic: Boolean = false, typewriter: Boolean = true, autoHideMs: Long = 0L) {
-        mainHandler.post {
-            mainHandler.removeCallbacks(hideHudRunnable)
-            typeRunnable?.let { mainHandler.removeCallbacks(it) }
-
-            centerHud.setTypeface(null, if (italic) Typeface.ITALIC else Typeface.BOLD)
-            centerHud.visibility = View.VISIBLE
-            centerHud.alpha = 1f
-
-            if (!typewriter || text.length <= 2) {
-                centerHud.text = text
-                if (autoHideMs > 0L) mainHandler.postDelayed(hideHudRunnable, autoHideMs)
-                return@post
-            }
-
-            centerHud.text = ""
-            var i = 0
-            val runner = object : Runnable {
-                override fun run() {
-                    if (i <= text.length) {
-                        centerHud.text = text.substring(0, i)
-                        i++
-                        mainHandler.postDelayed(this, 26L)
-                    } else if (autoHideMs > 0L) {
-                        mainHandler.postDelayed(hideHudRunnable, autoHideMs)
+            if (!typewriter || text.contains("<")) {
+                tv.text = Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY)
+            } else {
+                var idx = 0
+                val r = object : Runnable {
+                    override fun run() {
+                        idx++
+                        tv.text = text.substring(0, idx.coerceAtMost(text.length))
+                        if (idx < text.length) {
+                            main.postDelayed(this, 26)
+                        }
                     }
                 }
+                typewriterRunnable = r
+                main.post(r)
             }
-            typeRunnable = runner
-            mainHandler.post(runner)
+
+            if (autoHideMs > 0) {
+                main.postDelayed({
+                    tv.visibility = View.GONE
+                }, autoHideMs)
+            }
         }
     }
 
-    private fun hideHudNow() {
-        mainHandler.post {
-            mainHandler.removeCallbacks(hideHudRunnable)
-            typeRunnable?.let { mainHandler.removeCallbacks(it) }
-            centerHud.visibility = View.GONE
-            centerHud.alpha = 0f
-            centerHud.text = ""
-        }
+    private fun showActionTag(tag: String) {
+        showHud("<i>*$tag*</i>", typewriter = false, autoHideMs = 1800)
     }
 
-    private fun askUserConfirm(prompt: String): Boolean {
+    private fun askConfirm(prompt: String): Boolean {
         val latch = CountDownLatch(1)
         var approved = false
-        showHud(prompt, typewriter = true)
-        speak(prompt)
-        mainHandler.post {
-            confirmRow.visibility = View.VISIBLE
-            confirmYesBtn.setOnClickListener {
-                approved = true
-                confirmRow.visibility = View.GONE
-                latch.countDown()
+
+        main.post {
+            hideConfirm()
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(20), dp(16), dp(20), dp(16))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#EE1E1E2E"))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(2), Color.parseColor("#F38BA8"))
+                }
             }
-            confirmNoBtn.setOnClickListener {
-                approved = false
-                confirmRow.visibility = View.GONE
-                latch.countDown()
+
+            val label = TextView(this).apply {
+                text = prompt
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(12))
             }
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+
+            val yesBtn = Button(this).apply {
+                text = "Yes"
+                setOnClickListener {
+                    approved = true
+                    hideConfirm()
+                    latch.countDown()
+                }
+            }
+            val noBtn = Button(this).apply {
+                text = "No"
+                setOnClickListener {
+                    approved = false
+                    hideConfirm()
+                    latch.countDown()
+                }
+            }
+
+            row.addView(yesBtn)
+            row.addView(noBtn)
+            box.addView(label)
+            box.addView(row)
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.CENTER
+            }
+
+            confirmLayout = box
+            wm.addView(box, params)
         }
-        latch.await(20, TimeUnit.SECONDS)
-        mainHandler.post { confirmRow.visibility = View.GONE }
+
+        latch.await(30, TimeUnit.SECONDS)
         return approved
     }
 
-    private fun setOrbVisible(visible: Boolean) {
-        mainHandler.post { orbView.visibility = if (visible) View.VISIBLE else View.GONE }
+    private fun hideConfirm() {
+        main.post {
+            confirmLayout?.let {
+                try { wm.removeView(it) } catch (_: Exception) {}
+            }
+            confirmLayout = null
+        }
     }
 
-    private fun speak(message: String) {
-        val prefs = getPrefs()
-        if (!prefs.getBoolean("voice_enabled", true) || message.isBlank()) return
-        val apiKey = prefs.getString("api_key", "").orEmpty().trim()
-        if (apiKey.isEmpty()) {
-            speakLocal(message)
+    // ---------------------------------------------------------
+    // Speech Recognition (Wake Word + Command)
+    // ---------------------------------------------------------
+
+    private fun setupRecognizer() {
+        main.post {
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) return@post
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() { isListening = false }
+
+                    override fun onError(error: Int) {
+                        isListening = false
+                        if (stopRequested || isBusy) return
+                        val delay = if (awaitingWakeCommand) 500L else 1100L
+                        main.postDelayed({
+                            if (awaitingWakeCommand) {
+                                awaitingWakeCommand = false
+                                setOrbState("idle")
+                            }
+                            startIdleWakeIfEnabled()
+                        }, delay)
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        isListening = false
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val heard = matches?.firstOrNull()?.trim().orEmpty()
+                        if (heard.isEmpty()) {
+                            if (awaitingWakeCommand) {
+                                awaitingWakeCommand = false
+                                setOrbState("idle")
+                            }
+                            startIdleWakeIfEnabled()
+                            return
+                        }
+
+                        if (awaitingWakeCommand) {
+                            awaitingWakeCommand = false
+                            handleUserText(heard)
+                        } else {
+                            val matcher = wakeRegex.matcher(heard)
+                            if (matcher.find()) {
+                                val after = heard.substring(matcher.end()).trim(" ,.!?")
+                                if (after.length >= 2) {
+                                    handleUserText(after)
+                                } else {
+                                    awaitingWakeCommand = true
+                                    speakAndMaybeListen("Yeah?", listenAfter = true)
+                                }
+                            } else {
+                                startIdleWakeIfEnabled()
+                            }
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+        }
+    }
+
+    private fun startIdleWakeIfEnabled() {
+        if (!prefs.getBoolean("idle_listen", true) || isBusy || isListening || awaitingWakeCommand) return
+        main.post {
+            try {
+                setOrbState("idle")
+                startRecognizerOnce()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun listenForCommand() {
+        if (isBusy) return
+        main.post {
+            awaitingWakeCommand = true
+            setOrbState("listening")
+            startRecognizerOnce()
+        }
+    }
+
+    private fun startRecognizerOnce() {
+        if (isListening) return
+        val rec = recognizer ?: return
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        }
+        try {
+            isListening = true
+            rec.startListening(i)
+        } catch (_: Exception) {
+            isListening = false
+        }
+    }
+
+    // ---------------------------------------------------------
+    // Voice Output (Gemini Aoede Neural TTS + Local Fallback)
+    // ---------------------------------------------------------
+
+    private fun speakAndMaybeListen(text: String, listenAfter: Boolean = false) {
+        val autoListen = listenAfter || text.trim().endsWith("?")
+        showHud(text, typewriter = true, autoHideMs = if (autoListen) 0L else 4200L)
+
+        if (!prefs.getBoolean("voice_enabled", true)) {
+            if (autoListen) {
+                main.postDelayed({ listenForCommand() }, 1200)
+            }
             return
         }
 
-        thread {
-            try {
-                val body = JSONObject().apply {
-                    put("contents", JSONArray().put(JSONObject().apply {
-                        put("parts", JSONArray().put(JSONObject().put("text", message)))
-                    }))
-                    put("generationConfig", JSONObject().apply {
-                        put("responseModalities", JSONArray().put("AUDIO"))
-                        put("speechConfig", JSONObject().apply {
-                            put("voiceConfig", JSONObject().apply {
-                                put("prebuiltVoiceConfig", JSONObject().apply {
-                                    put("voiceName", voiceName)
-                                })
-                            })
+        val apiKey = prefs.getString("api_key", "")?.trim().orEmpty()
+        if (apiKey.isEmpty()) {
+            speakLocal(text, autoListen)
+            return
+        }
+
+        Thread {
+            val ok = tryGeminiTts(apiKey, text, autoListen)
+            if (!ok) speakLocal(text, autoListen)
+        }.start()
+    }
+
+    private fun tryGeminiTts(apiKey: String, text: String, autoListen: Boolean): Boolean {
+        return try {
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TTS_MODEL:generateContent?key=$apiKey")
+            val body = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("parts", JSONArray().put(JSONObject().apply { put("text", text) }))
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("responseModalities", JSONArray().put("AUDIO"))
+                    put("speechConfig", JSONObject().apply {
+                        put("voiceConfig", JSONObject().apply {
+                            put("prebuiltVoiceConfig", JSONObject().apply { put("voiceName", TTS_VOICE) })
                         })
                     })
-                }
-
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$apiKey")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    doOutput = true
-                    connectTimeout = 10000
-                    readTimeout = 15000
-                }
-
-                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-                if (conn.responseCode !in 200..299) {
-                    speakLocal(message)
-                    return@thread
-                }
-
-                val resp = conn.inputStream.bufferedReader().use { it.readText() }
-                val audioBase64 = JSONObject(resp)
-                    .getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getJSONObject("inlineData")
-                    .getString("data")
-
-                val wavFile = File(cacheDir, "aries_tts.wav")
-                wavFile.writeBytes(Base64.decode(audioBase64, Base64.DEFAULT))
-
-                mainHandler.post {
-                    try {
-                        mediaPlayer?.release()
-                        mediaPlayer = MediaPlayer().apply {
-                            setDataSource(wavFile.absolutePath)
-                            prepare()
-                            start()
-                        }
-                    } catch (_: Exception) {
-                        speakLocal(message)
-                    }
-                }
-            } catch (_: Exception) {
-                speakLocal(message)
+                })
             }
-        }
-    }
 
-    private fun speakLocal(message: String) {
-        val prefs = getPrefs()
-        if (!ttsReady) return
-        val pitch = prefs.getFloat("voice_pitch", 1.15f).coerceIn(0.6f, 1.5f)
-        val rate = prefs.getFloat("voice_speed", 1.05f).coerceIn(0.7f, 1.6f)
-        mainHandler.post {
-            tts?.setPitch(pitch)
-            tts?.setSpeechRate(rate)
-            tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aries_${System.currentTimeMillis()}")
-        }
-    }
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            if (conn.responseCode != 200) return false
 
-    private fun finishReply(reply: String) {
-        val readMs = (2400L + reply.length * 45L).coerceIn(2800L, 9000L)
-        showHud(reply, autoHideMs = readMs)
-        speak(reply)
-        agentRunning = false
+            val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            val json = JSONObject(resp)
+            val b64 = json.getJSONArray("candidates")
+                .getJSONObject(0)
+                .getJSONObject("content")
+                .getJSONArray("parts")
+                .getJSONObject(0)
+                .getJSONObject("inlineData")
+                .getString("data")
 
-        if (reply.trimEnd().endsWith("?")) {
-            awaitingCommand = true
-            setOrbState("listening")
-            val listenDelay = (1800L + reply.length * 60L).coerceIn(2000L, 6000L)
-            mainHandler.postDelayed({
-                if (!agentRunning && awaitingCommand) startListeningOnce()
-            }, listenDelay)
-        } else {
-            setOrbState("idle")
-            startIdleLoopIfEnabled()
-        }
-    }
+            val audioBytes = Base64.decode(b64, Base64.DEFAULT)
+            val file = File(cacheDir, "aries_tts.wav")
+            file.writeBytes(audioBytes)
 
-    private fun startIdleLoopIfEnabled() {
-        if (!getPrefs().getBoolean("idle_wake", false)) return
-        if (agentRunning || listeningActive) return
-        mainHandler.postDelayed({ startListeningOnce() }, 400)
-    }
-
-    private fun startListeningOnce() {
-        mainHandler.post {
-            if (agentRunning) return@post
-            try {
-                speechRecognizer?.destroy()
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) { listeningActive = true }
-                        override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() {}
-                        override fun onError(error: Int) {
-                            listeningActive = false
-                            if (awaitingCommand) {
-                                awaitingCommand = false
-                                setOrbState("idle")
-                                hideHudNow()
+            main.post {
+                try {
+                    mediaPlayer?.release()
+                    mediaPlayer = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        setDataSource(file.absolutePath)
+                        setOnCompletionListener {
+                            it.release()
+                            if (mediaPlayer === it) mediaPlayer = null
+                            if (autoListen && !stopRequested) {
+                                main.postDelayed({ listenForCommand() }, 250)
                             }
-                            startIdleLoopIfEnabled()
                         }
-                        override fun onResults(results: Bundle?) {
-                            listeningActive = false
-                            val heard = results
-                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                                ?.firstOrNull()
-                                ?.trim()
-                                .orEmpty()
-                            handleSpoken(heard)
-                        }
-                        override fun onPartialResults(partialResults: Bundle?) {}
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
-                }
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                }
-                speechRecognizer?.startListening(intent)
-            } catch (_: Exception) {
-                listeningActive = false
-            }
-        }
-    }
-
-    private fun handleSpoken(raw: String) {
-        if (raw.isEmpty()) {
-            setOrbState("idle")
-            startIdleLoopIfEnabled()
-            return
-        }
-        val lower = raw.lowercase(Locale.getDefault())
-        val wakeRegex = Regex("\\b(aries|eris|airys|area)\\b[,:\\s-]*")
-
-        if (awaitingCommand) {
-            awaitingCommand = false
-            val cleaned = lower.replaceFirst(wakeRegex, "").trim().ifEmpty { raw }
-            routeAndRun(cleaned)
-            return
-        }
-
-        val match = wakeRegex.find(lower)
-        if (match != null) {
-            val command = lower.substring(match.range.last + 1).trim()
-            if (command.isEmpty()) {
-                awaitingCommand = true
-                setOrbState("listening")
-                showHud("Yeah?")
-                speak("Yeah?")
-                mainHandler.postDelayed({ startListeningOnce() }, 700)
-            } else {
-                routeAndRun(command)
-            }
-        } else {
-            startIdleLoopIfEnabled()
-        }
-    }
-
-    private fun tryLocalCommand(goal: String): String? {
-        val g = goal.lowercase(Locale.getDefault()).trim()
-        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
-
-        // Instant enter / exit / navigation commands
-        val service = PhoneAgentService.instance
-        if (service != null) {
-            if (g == "go home" || g == "home" || g == "home screen" || g == "exit" ||
-                g == "exit app" || g == "close app" || g == "close this" || g == "get out") {
-                service.goHome()
-                return "*going home*"
-            }
-            if (g == "go back" || g == "back") {
-                service.goBack()
-                return "*back*"
-            }
-            if (g.contains("recent apps") || g == "recents" || g == "switch apps") {
-                service.openRecents()
-                return "*recents*"
-            }
-        }
-        if (g.startsWith("open ") || g.startsWith("launch ") || g.startsWith("enter ")) {
-            val appName = g.replaceFirst(Regex("^(open|launch|enter)\\s+"), "")
-                .replace("the ", "").replace(" app", "").trim()
-            val pkg = commonApps[appName]
-            if (pkg != null) {
-                packageManager.getLaunchIntentForPackage(pkg)?.let {
-                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(it)
-                    return "*opening $appName*"
+                        prepare()
+                        start()
+                    }
+                } catch (_: Exception) {
+                    speakLocal(text, autoListen)
                 }
             }
-        }
-
-        if (g.startsWith("remember that ") || g.startsWith("remember ")) {
-            val note = goal.replaceFirst(Regex("(?i)^remember( that)?\\s+"), "").trim()
-            if (note.isNotEmpty()) {
-                val existing = getPrefs().getString("memories", "").orEmpty()
-                val updated = if (existing.isEmpty()) "- $note" else "$existing\n- $note"
-                getPrefs().edit().putString("memories", updated).apply()
-                return "Got it, I'll remember that."
-            }
-        }
-        if (g.contains("forget everything") || g.contains("clear memories") || g.contains("clear memory")) {
-            getPrefs().edit().putString("memories", "").apply()
-            return "All cleared."
-        }
-
-        if (g == "lock in" || g == "focus mode") {
-            packageManager.getLaunchIntentForPackage("com.spotify.music")?.let {
-                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(it)
-            }
-            return "*locking in*"
-        }
-        if (g == "wind down" || g == "sleep mode") {
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, 2, 0)
-            packageManager.getLaunchIntentForPackage("com.sec.android.app.clockpackage")?.let {
-                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(it)
-            }
-            return "*winding down*"
-        }
-
-        if (g.contains("battery")) {
-            val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
-            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            return "You're at $pct%."
-        }
-        if (g.contains("what time") || g == "time") {
-            return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
-        }
-        if (g.contains("what date") || g.contains("what day") || g == "date") {
-            return SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
-        }
-
-        if (g.contains("flashlight on") || g.contains("torch on") || g == "light on") return setTorch(true)
-        if (g.contains("flashlight off") || g.contains("torch off") || g == "light off") return setTorch(false)
-
-        if (g.contains("volume up") || g.contains("louder")) {
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-            return "*volume up*"
-        }
-        if (g.contains("volume down") || g.contains("quieter")) {
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-            return "*volume down*"
-        }
-        if (g.contains("mute") && !g.contains("unmute")) {
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
-            return "*muted*"
-        }
-
-        if (g.contains("pause") || g.contains("resume") || g.contains("play song") || g.contains("play music")) {
-            sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            return "*media toggled*"
-        }
-        if (g.contains("next song") || g.contains("skip")) {
-            sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_NEXT)
-            return "*skipped*"
-        }
-        if (g.contains("previous song") || g.contains("last song")) {
-            sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            return "*previous track*"
-        }
-
-        return null
-    }
-
-    private fun setTorch(on: Boolean): String {
-        return try {
-            val cm = getSystemService(CAMERA_SERVICE) as CameraManager
-            val id = cm.cameraIdList.firstOrNull() ?: return "No flashlight found."
-            cm.setTorchMode(id, on)
-            if (on) "*flashlight on*" else "*flashlight off*"
+            true
         } catch (_: Exception) {
-            "Couldn't toggle flashlight."
+            false
         }
+    }
+
+    private fun speakLocal(text: String, autoListen: Boolean) {
+        main.post {
+            if (!ttsReady) {
+                if (autoListen) main.postDelayed({ listenForCommand() }, 1000)
+                return@post
+            }
+            tts?.setPitch(prefs.getFloat("voice_pitch", 1.15f))
+            tts?.setSpeechRate(prefs.getFloat("voice_speed", 1.05f))
+            val id = if (autoListen) "listen_after" else "aries_utt"
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        }
+    }
+
+    // ---------------------------------------------------------
+    // Main Command Handler + Instant Local Shortcuts
+    // ---------------------------------------------------------
+
+    private fun handleUserText(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
+        stopRequested = false
+        isBusy = true
+        setOrbState("thinking")
+
+        Thread {
+            try {
+                // Memory commands
+                val lower = text.lowercase(Locale.US)
+                if (lower.startsWith("remember ")) {
+                    val fact = text.substring(9).trim()
+                    saveMemory(fact)
+                    finishWithReply("Got it, I'll remember that.")
+                    return@Thread
+                }
+                if (lower.contains("clear memories") || lower.contains("forget everything")) {
+                    prefs.edit().remove("memories").apply()
+                    finishWithReply("All memories cleared.")
+                    return@Thread
+                }
+
+                // Routines
+                if (lower.contains("lock in") || lower.contains("focus mode")) {
+                    setVolumeQuiet(true)
+                    toggleFlashlight(false)
+                    PhoneAgentService.instance?.goHome()
+                    finishWithReply("Focus mode on. Go get it.")
+                    return@Thread
+                }
+                if (lower.contains("wind down") || lower.contains("sleep mode")) {
+                    setVolumeQuiet(true)
+                    toggleFlashlight(false)
+                    finishWithReply("Winding down. Rest up.")
+                    return@Thread
+                }
+
+                // Instant local commands
+                if (tryInstantLocal(text, lower)) {
+                    isBusy = false
+                    setOrbState("idle")
+                    startIdleWakeIfEnabled()
+                    return@Thread
+                }
+
+                // Talk + Act via Gemini
+                val apiKey = prefs.getString("api_key", "")?.trim().orEmpty()
+                if (apiKey.isEmpty()) {
+                    finishWithReply("Add your Gemini API key first in the Aries app.")
+                    return@Thread
+                }
+
+                val decision = routeTalkOrAct(apiKey, text)
+                val mode = decision.optString("mode", "act")
+                val reply = decision.optString("reply", "").trim()
+
+                if (mode == "chat" && reply.isNotEmpty()) {
+                    addChat("User: $text", "Aries: $reply")
+                    finishWithReply(reply)
+                    return@Thread
+                }
+
+                // Quick acknowledgement then execute silently & fast
+                if (reply.isNotEmpty()) {
+                    speakAndMaybeListen(reply, listenAfter = false)
+                } else {
+                    speakAndMaybeListen("Okay.", listenAfter = false)
+                }
+
+                val resultMsg = runPhoneLoop(apiKey, text)
+                addChat("User: $text", "Aries: $resultMsg")
+                finishWithReply(resultMsg)
+            } catch (e: Exception) {
+                finishWithReply("Hit a snag: ${e.message?.take(60) ?: "unknown error"}.")
+            }
+        }.start()
+    }
+
+    private fun finishWithReply(reply: String) {
+        isBusy = false
+        val willListen = reply.trim().endsWith("?")
+        setOrbState(if (willListen) "listening" else "idle")
+        speakAndMaybeListen(reply, listenAfter = willListen)
+        if (!willListen) {
+            main.postDelayed({ startIdleWakeIfEnabled() }, 2000)
+        }
+    }
+
+    private fun addChat(userLine: String, ariesLine: String) {
+        recentChat.add(userLine)
+        recentChat.add(ariesLine)
+        while (recentChat.size > 10) recentChat.removeAt(0)
+    }
+
+    private fun saveMemory(fact: String) {
+        val current = prefs.getString("memories", "").orEmpty()
+        val updated = if (current.isBlank()) "- $fact" else "$current\n- $fact"
+        prefs.edit().putString("memories", updated).apply()
+    }
+
+    private fun tryInstantLocal(original: String, lower: String): Boolean {
+        val agent = PhoneAgentService.instance
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+        when {
+            lower == "go home" || lower == "home" -> {
+                agent?.goHome(); showActionTag("home"); return true
+            }
+            lower == "go back" || lower == "back" -> {
+                agent?.goBack(); showActionTag("back"); return true
+            }
+            lower == "recents" || lower == "recent apps" -> {
+                agent?.openRecents(); showActionTag("recents"); return true
+            }
+            lower.contains("notification") && (lower.contains("open") || lower.contains("pull") || lower.contains("show")) -> {
+                agent?.openNotifications(); showActionTag("notifications"); return true
+            }
+            lower.contains("quick settings") || lower.contains("control center") -> {
+                agent?.openQuickSettings(); showActionTag("quick settings"); return true
+            }
+            lower == "press enter" || lower == "hit enter" -> {
+                agent?.pressEnter(); showActionTag("enter"); return true
+            }
+            lower.contains("battery") -> {
+                val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                speakAndMaybeListen("You're at $pct percent.")
+                return true
+            }
+            lower.contains("what time") || lower == "time" -> {
+                val t = SimpleDateFormat("h:mm a", Locale.US).format(Date())
+                speakAndMaybeListen("It's $t.")
+                return true
+            }
+            lower.contains("what date") || lower.contains("what day") || lower == "date" -> {
+                val d = SimpleDateFormat("EEEE, MMMM d", Locale.US).format(Date())
+                speakAndMaybeListen("It's $d.")
+                return true
+            }
+            lower.contains("flashlight on") || lower.contains("torch on") -> {
+                toggleFlashlight(true); speakAndMaybeListen("Flashlight on."); return true
+            }
+            lower.contains("flashlight off") || lower.contains("torch off") -> {
+                toggleFlashlight(false); speakAndMaybeListen("Flashlight off."); return true
+            }
+            lower.contains("volume up") || lower.contains("louder") -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                showActionTag("volume up"); return true
+            }
+            lower.contains("volume down") || lower.contains("quieter") -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                showActionTag("volume down"); return true
+            }
+            lower.contains("mute") -> {
+                setVolumeQuiet(true); showActionTag("muted"); return true
+            }
+            lower.contains("pause") || lower == "play" || lower.contains("resume") -> {
+                sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); showActionTag("play/pause"); return true
+            }
+            lower.contains("next song") || lower.contains("skip") -> {
+                sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_NEXT); showActionTag("next"); return true
+            }
+            lower.contains("previous song") || lower.contains("last song") -> {
+                sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS); showActionTag("previous"); return true
+            }
+            lower.startsWith("open ") -> {
+                val appName = original.substring(5).trim()
+                val intent = findAppIntent(appName)
+                if (intent != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                    showActionTag("opening $appName")
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun setVolumeQuiet(mute: Boolean) {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (mute) audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
     }
 
     private fun sendMediaKey(audio: AudioManager, keyCode: Int) {
@@ -762,295 +858,502 @@ class AriesOverlayService : Service() {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
-    private fun wantsVision(goal: String, elementCount: Int): Boolean {
-        val g = goal.lowercase(Locale.getDefault())
-        val visualCue = g.contains("look") || g.contains("see") || g.contains("screen") ||
-            g.contains("photo") || g.contains("picture") || g.contains("image") || g.contains("read this")
-        return visualCue || elementCount < 3
+    private fun toggleFlashlight(on: Boolean) {
+        try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val id = cm.cameraIdList.firstOrNull() ?: return
+            cm.setTorchMode(id, on)
+            torchOn = on
+        } catch (_: Exception) {}
     }
 
-    private fun routeAndRun(goal: String) {
-        if (agentRunning) return
+    // ---------------------------------------------------------
+    // Universal App Finder + Direct Intents
+    // ---------------------------------------------------------
 
-        val localReply = tryLocalCommand(goal)
-        if (localReply != null) {
-            val isTag = localReply.startsWith("*") && localReply.endsWith("*")
-            showHud(localReply, italic = isTag, autoHideMs = 2200)
-            if (!isTag) speak(localReply)
-            setOrbState("idle")
-            startIdleLoopIfEnabled()
-            return
+    private fun findAppIntent(rawName: String): Intent? {
+        val q = rawName.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return null
+
+        val commonApps = mapOf(
+            "youtube" to "com.google.android.youtube",
+            "whatsapp" to "com.whatsapp",
+            "tiktok" to "com.zhiliaoapp.musically",
+            "instagram" to "com.instagram.android",
+            "spotify" to "com.spotify.music",
+            "chrome" to "com.android.chrome",
+            "settings" to "com.android.settings",
+            "camera" to "com.sec.android.app.camera",
+            "gallery" to "com.sec.android.gallery3d",
+            "phone" to "com.samsung.android.dialer",
+            "messages" to "com.samsung.android.messaging",
+            "maps" to "com.google.android.apps.maps",
+            "play store" to "com.android.vending",
+            "calculator" to "com.sec.android.app.popupcalculator",
+            "clock" to "com.sec.android.app.clockpackage"
+        )
+
+        commonApps[q]?.let { pkg ->
+            packageManager.getLaunchIntentForPackage(pkg)?.let { return it }
         }
 
-        val prefs = getPrefs()
-        val apiKey = prefs.getString("api_key", "").orEmpty().trim()
-        if (apiKey.isEmpty()) {
-            showHud("Add your API key.", autoHideMs = 2000)
-            return
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(launcher, PackageManager.MATCH_ALL)
+
+        val exact = apps.firstOrNull {
+            it.loadLabel(packageManager).toString().trim().lowercase(Locale.US) == q
+        }
+        if (exact != null) {
+            return packageManager.getLaunchIntentForPackage(exact.activityInfo.packageName)
         }
 
-        agentRunning = true
-        setOrbState("thinking")
+        val partial = apps.firstOrNull {
+            val label = it.loadLabel(packageManager).toString().trim().lowercase(Locale.US)
+            label.contains(q) || q.contains(label)
+        }
+        if (partial != null) {
+            return packageManager.getLaunchIntentForPackage(partial.activityInfo.packageName)
+        }
+        return null
+    }
+
+    private fun openUrl(url: String): Boolean {
+        return try {
+            val fixed = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun searchYouTube(query: String): Boolean {
+        val enc = URLEncoder.encode(query, "UTF-8")
+        return try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$enc"))
+                .setPackage("com.google.android.youtube")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+            true
+        } catch (_: Exception) {
+            openUrl("https://www.youtube.com/results?search_query=$enc")
+        }
+    }
+
+    private fun searchPlayStore(query: String): Boolean {
+        val enc = URLEncoder.encode(query, "UTF-8")
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$enc")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            openUrl("https://play.google.com/store/search?q=$enc")
+        }
+    }
+
+    private fun searchMusic(query: String): Boolean {
+        val enc = URLEncoder.encode(query, "UTF-8")
+        return try {
+            val spotify = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:$enc"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(spotify)
+            true
+        } catch (_: Exception) {
+            searchYouTube("$query music")
+        }
+    }
+
+    private fun mapsAction(query: String, directions: Boolean): Boolean {
+        val enc = URLEncoder.encode(query, "UTF-8")
+        val uri = if (directions) "google.navigation:q=$enc" else "geo:0,0?q=$enc"
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            openUrl("https://www.google.com/maps/search/$enc")
+        }
+    }
+
+    private fun setAlarm(hour: Int, minute: Int, label: String): Boolean {
+        return try {
+            val i = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, hour)
+                putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun setTimer(seconds: Int, label: String): Boolean {
+        return try {
+            val i = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun placeCallNoConfirm(number: String): Boolean {
+        val cleaned = number.trim()
+        if (cleaned.isEmpty()) return false
+        return try {
+            val hasCallPerm = checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+            val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+            val i = Intent(action, Uri.parse("tel:$cleaned")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // ---------------------------------------------------------
+    // Gemini Talk + Act Router & Full-Phone Agent Loop (25 Steps)
+    // ---------------------------------------------------------
+
+    private fun routeTalkOrAct(apiKey: String, userText: String): JSONObject {
         val memories = prefs.getString("memories", "").orEmpty()
+        val chatContext = recentChat.joinToString("\n")
+        val prompt = """
+            $COMPANION_PERSONA
+            Memories: $memories
+            Recent chat:
+            $chatContext
 
-        thread {
-            val route = try {
-                askRouter(apiKey, memories, goal)
-            } catch (_: Exception) {
-                showHud("Something went wrong.", autoHideMs = 2000)
-                speak("Something went wrong.")
-                agentRunning = false
-                setOrbState("idle")
-                startIdleLoopIfEnabled()
-                return@thread
-            }
+            User said: "$userText"
 
-            if (route.optString("mode") == "talk") {
-                val reply = route.optString("reply", "Done.").trim()
-                recentChat.add("User: $goal")
-                recentChat.add("Aries: $reply")
-                if (recentChat.size > 14) repeat(2) { recentChat.removeAt(0) }
-                finishReply(reply)
-                return@thread
-            }
+            Decide if this is just conversation/Q&A ("chat") OR requires doing something on the phone / searching online / opening apps / calling / alarms / settings ("act").
+            Reply with ONLY JSON:
+            {"mode":"chat"|"act","reply":"short natural reply in 1-2 sentences"}
+        """.trimIndent()
 
-            val service = PhoneAgentService.instance
-            if (service == null) {
-                showHud("Enable Accessibility first.", autoHideMs = 2200)
-                speak("Enable Accessibility first.")
-                agentRunning = false
-                setOrbState("idle")
-                startIdleLoopIfEnabled()
-                return@thread
-            }
-
-            showHud("Okay.", autoHideMs = 700)
-            speak("Okay.")
-            recentChat.add("User: $goal")
-            runPhoneLoop(apiKey, memories, goal, service, prefs.getBoolean("vision_enabled", true))
-            if (agentRunning) {
-                agentRunning = false
-                setOrbState("idle")
-                startIdleLoopIfEnabled()
-            }
-        }
+        val raw = callGemini(apiKey, prompt, null)
+        return parseJson(raw) ?: JSONObject().put("mode", "act").put("reply", "Okay.")
     }
 
-    private fun runPhoneLoop(
-        apiKey: String,
-        memories: String,
-        goal: String,
-        service: PhoneAgentService,
-        visionAllowed: Boolean
-    ) {
-        val history = mutableListOf<String>()
+    private fun runPhoneLoop(apiKey: String, goal: String): String {
+        val agent = PhoneAgentService.instance
+            ?: return "Turn on Aries Accessibility first."
 
-        for (step in 1..15) {
-            if (!agentRunning) break
+        val history = ArrayList<String>()
+        val visionEnabled = prefs.getBoolean("vision_enabled", true)
+        val userMentionsVisual = Regex("\\b(look|see|screen|photo|picture|image|read this)\\b", RegexOption.IGNORE_CASE).containsMatchIn(goal)
 
-            val (screenText, targets) = service.readScreen()
-            val screenshot = if (visionAllowed && wantsVision(goal, targets.size)) {
-                hideHudNow()
-                setOrbVisible(false)
-                Thread.sleep(100)
-                val shot = service.captureScreenshotBase64()
-                setOrbVisible(true)
-                shot
-            } else null
+        for (step in 1..MAX_STEPS) {
+            if (stopRequested) return "Stopped."
 
-            val action = try {
-                askAction(apiKey, memories, goal, screenText, history, screenshot)
-            } catch (_: Exception) {
-                showHud("Something went wrong.", autoHideMs = 2000)
-                speak("Something went wrong.")
-                break
-            }
+            val screenText = agent.readScreen()
+            val elementCount = Regex("\\[\\d+\\]").findAll(screenText).count()
+            val needVision = visionEnabled && (elementCount < 3 || userMentionsVisual || step == 1 && elementCount == 0)
+            val screenshotB64 = if (needVision) agent.captureScreenshotBase64() else null
 
-            when (action.optString("action")) {
+            val action = askAction(apiKey, goal, screenText, history, screenshotB64)
+                ?: return "Couldn't decide the next step."
+
+            val type = action.optString("action", "done")
+            when (type) {
+                "done" -> return action.optString("say", "Done.")
+                "fail" -> return action.optString("say", "Couldn't finish that.")
                 "confirm" -> {
-                    val prompt = action.optString("message", "Continue?")
-                    if (!askUserConfirm(prompt)) {
-                        showHud("*cancelled*", italic = true, autoHideMs = 1500)
-                        speak("Cancelled.")
-                        break
+                    val prompt = action.optString("prompt", "Are you sure?")
+                    // Never confirm phone calls
+                    if (prompt.contains("call", ignoreCase = true) || prompt.contains("dial", ignoreCase = true)) {
+                        history.add("Step $step: confirm skipped for phone call")
+                    } else {
+                        val ok = askConfirm(prompt)
+                        if (!ok) return "Cancelled."
+                        history.add("Step $step: user confirmed '$prompt'")
                     }
-                    history.add("User confirmed: $prompt")
                 }
-                "done" -> {
-                    val msg = action.optString("message", "").trim()
-                    if (msg.isNotEmpty()) {
-                        recentChat.add("Aries: $msg")
-                        finishReply(msg)
-                    }
-                    break
+                "call" -> {
+                    val num = action.optString("number", "")
+                    showActionTag("calling $num")
+                    val ok = placeCallNoConfirm(num)
+                    history.add("Step $step: call($num) -> $ok")
+                    if (ok) return "Calling now."
                 }
                 "open_app" -> {
-                    val name = action.optString("app").lowercase().trim()
-                    showHud("*opening $name*", italic = true, autoHideMs = 1000)
-                    val pkg = commonApps[name] ?: if (name.contains(".")) name else null
-                    val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+                    val app = action.optString("app", "")
+                    showActionTag("opening $app")
+                    val intent = findAppIntent(app)
                     if (intent != null) {
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         startActivity(intent)
+                        history.add("Step $step: open_app($app) -> opened")
                         Thread.sleep(900)
                     } else {
-                        history.add("Could not find app: $name")
+                        history.add("Step $step: open_app($app) -> NOT FOUND")
                     }
+                }
+                "open_url" -> {
+                    val url = action.optString("url", "")
+                    showActionTag("opening link")
+                    val ok = openUrl(url)
+                    history.add("Step $step: open_url($url) -> $ok")
+                    Thread.sleep(700)
+                }
+                "search_web" -> {
+                    val q = action.optString("query", "")
+                    val enc = URLEncoder.encode(q, "UTF-8")
+                    showActionTag("searching $q")
+                    val ok = openUrl("https://www.google.com/search?q=$enc")
+                    history.add("Step $step: search_web($q) -> $ok")
+                    Thread.sleep(800)
+                }
+                "search_youtube" -> {
+                    val q = action.optString("query", "")
+                    showActionTag("youtube: $q")
+                    val ok = searchYouTube(q)
+                    history.add("Step $step: search_youtube($q) -> $ok")
+                    Thread.sleep(1000)
+                }
+                "search_playstore" -> {
+                    val q = action.optString("query", "")
+                    showActionTag("play store: $q")
+                    val ok = searchPlayStore(q)
+                    history.add("Step $step: search_playstore($q) -> $ok")
+                    Thread.sleep(1000)
+                }
+                "search_music" -> {
+                    val q = action.optString("query", "")
+                    showActionTag("music: $q")
+                    val ok = searchMusic(q)
+                    history.add("Step $step: search_music($q) -> $ok")
+                    Thread.sleep(1000)
+                }
+                "maps_search" -> {
+                    val q = action.optString("query", "")
+                    showActionTag("maps: $q")
+                    val ok = mapsAction(q, directions = false)
+                    history.add("Step $step: maps_search($q) -> $ok")
+                    Thread.sleep(900)
+                }
+                "maps_directions" -> {
+                    val q = action.optString("query", "")
+                    showActionTag("directions: $q")
+                    val ok = mapsAction(q, directions = true)
+                    history.add("Step $step: maps_directions($q) -> $ok")
+                    Thread.sleep(900)
+                }
+                "set_alarm" -> {
+                    val h = action.optInt("hour", 7)
+                    val m = action.optInt("minute", 0)
+                    val lbl = action.optString("label", "Alarm")
+                    showActionTag("setting alarm")
+                    val ok = setAlarm(h, m, lbl)
+                    history.add("Step $step: set_alarm($h:$m) -> $ok")
+                    if (ok) return "Alarm set for %02d:%02d.".format(h, m)
+                }
+                "set_timer" -> {
+                    val sec = action.optInt("seconds", 60)
+                    val lbl = action.optString("label", "Timer")
+                    showActionTag("setting timer")
+                    val ok = setTimer(sec, lbl)
+                    history.add("Step $step: set_timer(${sec}s) -> $ok")
+                    if (ok) return "Timer started."
                 }
                 "tap" -> {
-                    targets[action.optInt("id")]?.let { service.tapElement(it) }
-                    Thread.sleep(450)
+                    val id = action.optInt("id", -1)
+                    showActionTag("tapping")
+                    val ok = agent.tapElement(id)
+                    history.add("Step $step: tap($id) -> $ok")
+                    Thread.sleep(550)
+                }
+                "long_press" -> {
+                    val id = action.optInt("id", -1)
+                    showActionTag("holding")
+                    val ok = agent.longPressElement(id)
+                    history.add("Step $step: long_press($id) -> $ok")
+                    Thread.sleep(600)
+                }
+                "tap_xy" -> {
+                    val xPct = action.optDouble("x_pct", 50.0).toFloat()
+                    val yPct = action.optDouble("y_pct", 50.0).toFloat()
+                    showActionTag("tapping")
+                    val ok = agent.tapPercent(xPct, yPct)
+                    history.add("Step $step: tap_xy($xPct,$yPct) -> $ok")
+                    Thread.sleep(550)
+                }
+                "long_press_xy" -> {
+                    val xPct = action.optDouble("x_pct", 50.0).toFloat()
+                    val yPct = action.optDouble("y_pct", 50.0).toFloat()
+                    showActionTag("holding")
+                    val ok = agent.longPressAt(xPct, yPct)
+                    history.add("Step $step: long_press_xy($xPct,$yPct) -> $ok")
+                    Thread.sleep(600)
                 }
                 "type" -> {
-                    showHud("*typing*", italic = true, autoHideMs = 1200)
-                    targets[action.optInt("id")]?.let {
-                        service.tapElement(it)
-                        Thread.sleep(250)
-                        service.typeInto(it, action.optString("text"))
-                    }
-                    Thread.sleep(400)
-                }
-                "scroll" -> {
-                    showHud("*scrolling*", italic = true, autoHideMs = 700)
-                    service.scroll(action.optString("direction", "down"))
+                    val id = action.optInt("id", -1)
+                    val txt = action.optString("text", "")
+                    showActionTag("typing")
+                    val ok = agent.typeInto(id, txt)
+                    history.add("Step $step: type($id, '$txt') -> $ok")
                     Thread.sleep(450)
                 }
+                "press_enter" -> {
+                    showActionTag("enter")
+                    agent.pressEnter()
+                    history.add("Step $step: press_enter")
+                    Thread.sleep(600)
+                }
+                "scroll", "swipe" -> {
+                    val dir = action.optString("direction", "down")
+                    showActionTag("scrolling $dir")
+                    agent.scroll(dir)
+                    history.add("Step $step: scroll($dir)")
+                    Thread.sleep(650)
+                }
                 "back" -> {
-                    service.goBack()
-                    Thread.sleep(400)
+                    showActionTag("back")
+                    agent.goBack()
+                    history.add("Step $step: back")
+                    Thread.sleep(500)
                 }
                 "home" -> {
-                    service.goHome()
-                    Thread.sleep(400)
+                    showActionTag("home")
+                    agent.goHome()
+                    history.add("Step $step: home")
+                    Thread.sleep(500)
                 }
-                "wait" -> Thread.sleep(800)
+                "recents" -> {
+                    showActionTag("recents")
+                    agent.openRecents()
+                    history.add("Step $step: recents")
+                    Thread.sleep(600)
+                }
+                "notifications" -> {
+                    showActionTag("notifications")
+                    agent.openNotifications()
+                    history.add("Step $step: notifications")
+                    Thread.sleep(600)
+                }
+                "quick_settings" -> {
+                    showActionTag("quick settings")
+                    agent.openQuickSettings()
+                    history.add("Step $step: quick_settings")
+                    Thread.sleep(600)
+                }
+                "wait" -> {
+                    Thread.sleep(1000)
+                    history.add("Step $step: wait")
+                }
+                else -> history.add("Step $step: unknown action '$type'")
             }
-
-            history.add("$step. $action")
         }
-    }
-
-    private fun askRouter(apiKey: String, memories: String, goal: String): JSONObject {
-        val memBlock = if (memories.isEmpty()) "None" else memories
-        val systemPrompt = """
-            $COMPANION_PERSONA
-            Saved memories about the user:
-            $memBlock
-
-            Decide if the user wants to TALK (chat, question, math, advice, joke, info, follow-up reply)
-            or ACT (control the phone: open app, enter, exit, close, tap, search, call, message, scroll, settings, look at screen).
-
-            Reply with ONLY one JSON object:
-            - {"mode": "talk", "reply": "<natural reply, 1-2 short sentences. End with ? only if you genuinely want an answer back.>"}
-            - {"mode": "act"}
-        """.trimIndent()
-
-        val contextBlock = if (recentChat.isEmpty()) "None" else recentChat.takeLast(10).joinToString("\n")
-        val userPrompt = "Recent conversation:\n$contextBlock\n\nUser said: $goal"
-        return callGemini(apiKey, systemPrompt, userPrompt, null)
+        return "Hit my step limit before finishing."
     }
 
     private fun askAction(
         apiKey: String,
-        memories: String,
         goal: String,
         screenText: String,
         history: List<String>,
-        screenshotBase64: String?
-    ): JSONObject {
-        val memBlock = if (memories.isEmpty()) "None" else memories
-        val systemPrompt = """
+        screenshotB64: String?
+    ): JSONObject? {
+        val histText = if (history.isEmpty()) "None" else history.takeLast(8).joinToString("\n")
+        val prompt = """
             $COMPANION_PERSONA
-            You are controlling the user's Android phone.
-            Saved memories about the user:
-            $memBlock
+            You control an Android phone. Choose ONE next JSON action to complete the goal.
 
-            Before dialing a call, sending a message, or deleting data, use "confirm" first.
+            Goal: $goal
+            Recent history:
+            $histText
 
-            Reply with ONLY one JSON object:
-            - {"action": "open_app", "app": "<app name>"}
-            - {"action": "tap", "id": <int>}
-            - {"action": "type", "id": <int>, "text": "<string>"}
-            - {"action": "scroll", "direction": "up"|"down"}
-            - {"action": "back"}
-            - {"action": "home"}
-            - {"action": "wait"}
-            - {"action": "confirm", "message": "<short yes/no question>"}
-            - {"action": "done", "message": "<very short natural reply, max 8 words>"}
+            Current screen elements:
+            $screenText
+
+            Available actions (output ONLY one JSON object, no markdown):
+            - {"action":"open_app","app":"App Name"}
+            - {"action":"search_web","query":"..."}
+            - {"action":"search_youtube","query":"..."}
+            - {"action":"search_playstore","query":"..."}
+            - {"action":"search_music","query":"..."}
+            - {"action":"open_url","url":"https://..."}
+            - {"action":"maps_search","query":"..."}
+            - {"action":"maps_directions","query":"..."}
+            - {"action":"set_alarm","hour":7,"minute":30,"label":"Wake up"}
+            - {"action":"set_timer","seconds":300,"label":"Timer"}
+            - {"action":"call","number":"..."}   (do NOT confirm before calls)
+            - {"action":"tap","id":3}
+            - {"action":"long_press","id":3}
+            - {"action":"tap_xy","x_pct":50,"y_pct":50}
+            - {"action":"long_press_xy","x_pct":50,"y_pct":50}
+            - {"action":"type","id":4,"text":"hello"}
+            - {"action":"press_enter"}
+            - {"action":"scroll","direction":"up"|"down"|"left"|"right"}
+            - {"action":"back"} | {"action":"home"} | {"action":"recents"} | {"action":"notifications"} | {"action":"quick_settings"} | {"action":"wait"}
+            - {"action":"confirm","prompt":"Send this message?"}   (ONLY for deleting items or sending messages; NEVER for calls)
+            - {"action":"done","say":"Short casual confirmation"}
+            - {"action":"fail","say":"Short reason"}
+
+            If a previous step returned false or NOT FOUND, try a different element, scroll, or use tap_xy from the screenshot.
         """.trimIndent()
 
-        val userPrompt = "Goal: $goal\nPrevious steps:\n" +
-            (if (history.isEmpty()) "None" else history.takeLast(8).joinToString("\n")) +
-            "\n\n$screenText"
-        return callGemini(apiKey, systemPrompt, userPrompt, screenshotBase64)
+        val raw = callGemini(apiKey, prompt, screenshotB64)
+        return parseJson(raw)
     }
 
-    private fun callGemini(
-        apiKey: String,
-        systemPrompt: String,
-        userPrompt: String,
-        screenshotBase64: String?
-    ): JSONObject {
-        val parts = JSONArray().put(JSONObject().put("text", userPrompt))
-        if (!screenshotBase64.isNullOrEmpty()) {
-            parts.put(JSONObject().put("inline_data", JSONObject().apply {
-                put("mime_type", "image/jpeg")
-                put("data", screenshotBase64)
-            }))
+    private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (!imageB64.isNullOrEmpty()) {
+            parts.put(JSONObject().apply {
+                put("inlineData", JSONObject().apply {
+                    put("mimeType", "image/jpeg")
+                    put("data", imageB64)
+                })
+            })
         }
 
         val body = JSONObject().apply {
-            put("system_instruction", JSONObject().apply {
-                put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
-            })
-            put("contents", JSONArray().put(JSONObject().apply {
-                put("parts", parts)
-            }))
-            put("generationConfig", JSONObject().apply {
-                put("responseMimeType", "application/json")
-                put("temperature", 0.35)
-            })
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put("generationConfig", JSONObject().put("temperature", 0.2))
         }
 
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/json")
-            doOutput = true
-            connectTimeout = 15000
+            connectTimeout = 10000
             readTimeout = 20000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        val resp = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+        if (conn.responseCode !in 200..299) {
+            throw RuntimeException("API ${conn.responseCode}")
         }
 
-        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-        val code = conn.responseCode
-        val responseText = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            .bufferedReader().use { it.readText() }
-
-        if (code !in 200..299) throw RuntimeException("HTTP $code")
-
-        val json = JSONObject(responseText)
-        val text = json.getJSONArray("candidates")
+        val json = JSONObject(resp)
+        return json.getJSONArray("candidates")
             .getJSONObject(0)
             .getJSONObject("content")
             .getJSONArray("parts")
             .getJSONObject(0)
             .getString("text")
-
-        return JSONObject(text)
     }
 
-    override fun onDestroy() {
-        isRunning = false
-        agentRunning = false
-        orbAnimator?.cancel()
-        typeRunnable?.let { mainHandler.removeCallbacks(it) }
-        speechRecognizer?.destroy()
-        mediaPlayer?.release()
-        tts?.stop()
-        tts?.shutdown()
-        try { wm.removeView(orbView) } catch (_: Exception) {}
-        try { wm.removeView(centerHud) } catch (_: Exception) {}
-        try { wm.removeView(confirmRow) } catch (_: Exception) {}
-        super.onDestroy()
+    private fun parseJson(raw: String): JSONObject? {
+        return try {
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            if (start == -1 || end <= start) return null
+            JSONObject(raw.substring(start, end + 1))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
     }
 }
