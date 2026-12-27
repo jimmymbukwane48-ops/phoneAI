@@ -84,31 +84,7 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString("api_key", k).apply()
             toast(if (k.isEmpty()) "API key cleared" else "API key saved")
             refreshStatus()
-        })         val ollamaCard = makeCard()
-        ollamaCard.addView(sectionLabel("Local PC Brain (Ollama)"))
-        ollamaCard.addView(makeSwitchRow("Use Ollama first (fallback to Gemini)", "use_ollama", true))
-        val ollamaInput = EditText(this).apply {
-            hint = "PC IPv4 (e.g. 192.168.1.15)"
-            setHintTextColor(Color.parseColor("#6C7086"))
-            setTextColor(Color.WHITE)
-            setText(prefs.getString("ollama_ip", ""))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = cardBg("#11111B", "#45475A")
-        }
-        ollamaCard.addView(ollamaInput, matchMarginBottom(10))
-        ollamaCard.addView(makeButton("Save Ollama IP", "#A6E3A1", "#11111B") {
-            val ip = ollamaInput.text.toString().trim()
-                .removePrefix("http://")
-                .removePrefix("https://")
-                .substringBefore("/")
-                .substringBefore(":")
-            prefs.edit().putString("ollama_ip", ip).apply()
-            ollamaInput.setText(ip)
-            toast(if (ip.isEmpty()) "Ollama IP cleared" else "Ollama IP saved")
-        })
-        root.addView(ollamaCard, matchMarginBottom(14))
-
-        root.addView(keyCard, matchMarginBottom(14))
+            
         val ollamaCard = makeCard()
         ollamaCard.addView(sectionLabel("Local PC Brain (Ollama)"))
         ollamaCard.addView(makeSwitchRow("Use Ollama first (fallback to Gemini)", "use_ollama", true))
