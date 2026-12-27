@@ -32,6 +32,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.telecom.TelecomManager
 import android.speech.tts.UtteranceProgressListener
 import android.text.Html
 import android.util.Base64
@@ -103,8 +104,9 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
     private var stopRequested = false
     private var torchOn = false
     private var typewriterRunnable: Runnable? = null
-
+    
     private val recentChat = ArrayList<String>()
+    private val scheduledRunnables = ArreyList<runnable>()
     private val wakeRegex = Pattern.compile("\\b(aries|eris|airys|area)\\b", Pattern.CASE_INSENSITIVE)
 
     override fun onCreate() {
@@ -819,6 +821,33 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             lower.contains("previous song") || lower.contains("last song") -> {
                 sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS); showActionTag("previous"); return true
             }
+                        lower == "cancel timers" || lower == "cancel scheduled" -> {
+                scheduledRunnables.forEach { main.removeCallbacks(it) }
+                scheduledRunnables.clear()
+                speakAndMaybeListen("Scheduled commands cancelled.")
+                return true
+            }
+            lower == "hang up" || lower == "end call" || lower == "end the call" -> {
+                endActiveCall()
+                showActionTag("ending call")
+                return true
+            }
+            Regex("^(.+?)\\s+in\\s+(\\d+)\\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)$").find(lower) != null -> {
+                val m = Regex("^(.+?)\\s+in\\s+(\\d+)\\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)$").find(lower)!!
+                val task = m.groupValues[1].trim()
+                val num = m.groupValues[2].toLongOrNull() ?: return false
+                val unit = m.groupValues[3]
+                val delayMs = if (unit.startsWith("m")) num * 60_000L else num * 1000L
+                val r = Runnable {
+                    if (!stopRequested) handleUserText(task)
+                }
+                scheduledRunnables.add(r)
+                main.postDelayed(r, delayMs)
+                val label = if (unit.startsWith("m")) "${num}m" else "${num}s"
+                speakAndMaybeListen("Got it, doing that in $label.")
+                return true
+            }
+
             lower.startsWith("search youtube for ") -> {
                 val q = original.substring(19).trim()
                 if (q.isNotEmpty()) { searchYouTube(q); showActionTag("youtube: $q"); return true }
@@ -1004,6 +1033,23 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             }
             startActivity(i)
             true
+        } catch (_: Exception) {
+            false
+        }
+    }
+    private fun endActiveCall(): Boolean {
+        return try {
+            if (checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+                val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                @Suppress("DEPRECATION")
+                if (tm.endCall()) return true
+            }
+            // Fallback: tap End Call button via Accessibility
+            val agent = PhoneAgentService.instance ?: return false
+            val screen = agent.readScreen()
+            val match = Regex("\\[(\\d+)]\\s*.*?(end call|hang up|decline|end)", RegexOption.IGNORE_CASE).find(screen)
+            val id = match?.groupValues?.get(1)?.toIntOrNull() ?: return false
+            agent.tapElement(id)
         } catch (_: Exception) {
             false
         }
