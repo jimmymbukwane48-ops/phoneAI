@@ -1350,7 +1350,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         return parseJson(raw)
     }
 
-    }    private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
+         private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
         // Try local PC Ollama first for text/actions (no 429s, no daily caps)
         val useOllama = prefs.getBoolean("use_ollama", true)
         val ollamaIp = prefs.getString("ollama_ip", "")?.trim().orEmpty()
