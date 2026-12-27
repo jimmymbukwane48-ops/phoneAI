@@ -12,15 +12,7 @@
         <category android:name="android.intent.category.LAUNCHER" />
     </intent>
 </queries>
-        <service
-            android:name=".AriesNotificationListener"
-            android:label="Aries Notifications"
-            android:exported="true"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
+        
 
     <application
         android:allowBackup="true"
@@ -56,6 +48,15 @@
             android:name=".AriesOverlayService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <service
+            android:name=".AriesNotificationListener"
+            android:label="Aries Notifications"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
     </application>
 
