@@ -32,8 +32,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import android.telecom.TelecomManager
 import android.speech.tts.UtteranceProgressListener
+import android.telecom.TelecomManager
 import android.text.Html
 import android.util.Base64
 import android.view.Gravity
@@ -104,9 +104,9 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
     private var stopRequested = false
     private var torchOn = false
     private var typewriterRunnable: Runnable? = null
-    
+
     private val recentChat = ArrayList<String>()
- private val scheduledRunnables = ArrayList<Runnable>()
+    private val scheduledRunnables = ArrayList<Runnable>()
     private val wakeRegex = Pattern.compile("\\b(aries|eris|airys|area)\\b", Pattern.CASE_INSENSITIVE)
 
     override fun onCreate() {
@@ -131,7 +131,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-             if (intent?.action == ACTION_RUN_COMMAND) {
+        if (intent?.action == ACTION_RUN_COMMAND) {
             val cmd = intent.getStringExtra(EXTRA_COMMAND)?.trim()
             if (!cmd.isNullOrEmpty()) {
                 handleUserText(cmd)
@@ -142,7 +142,22 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                 speakAndMaybeListen(msg, listenAfter = false)
             }
         }
-   
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        stopRequested = true
+        main.removeCallbacksAndMessages(null)
+        orbAnimator?.cancel()
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        try { mediaPlayer?.release() } catch (_: Exception) {}
+        try { tts?.shutdown() } catch (_: Exception) {}
+        try { orbView?.let { wm.removeView(it) } } catch (_: Exception) {}
+        try { hudView?.let { wm.removeView(it) } } catch (_: Exception) {}
+        hideConfirm()
+        super.onDestroy()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -561,7 +576,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         }.start()
     }
 
-      private fun playWavFile(file: File, autoListen: Boolean) {
+    private fun playWavFile(file: File, autoListen: Boolean) {
         main.post {
             try {
                 mediaPlayer?.release()
@@ -601,7 +616,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             File(cacheDir, "aries_tts.wav")
         }
 
-        // Instant playback (0.01s, 0 API calls) if already cached
         if (canCache && file.exists() && file.length() > 100) {
             playWavFile(file, autoListen)
             return true
@@ -650,7 +664,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             false
         }
     }
-  
 
     private fun speakLocal(text: String, autoListen: Boolean) {
         main.post {
@@ -708,8 +721,9 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                 }
 
                 val apiKey = prefs.getString("api_key", "")?.trim().orEmpty()
-                if (apiKey.isEmpty()) {
-                    finishWithReply("Add your Gemini API key first in the Aries app.")
+                val hasOllama = prefs.getBoolean("use_ollama", true) && !prefs.getString("ollama_ip", "").isNullOrBlank()
+                if (apiKey.isEmpty() && !hasOllama) {
+                    finishWithReply("Add your Gemini API key or Ollama IP first in Aries.")
                     return@Thread
                 }
 
@@ -761,6 +775,30 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
         when {
+            lower == "cancel timers" || lower == "cancel scheduled" -> {
+                scheduledRunnables.forEach { main.removeCallbacks(it) }
+                scheduledRunnables.clear()
+                speakAndMaybeListen("Scheduled commands cancelled.")
+                return true
+            }
+            lower == "hang up" || lower == "end call" || lower == "end the call" -> {
+                endActiveCall()
+                showActionTag("ending call")
+                return true
+            }
+            Regex("^(.+?)\\s+in\\s+(\\d+)\\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)$").find(lower) != null -> {
+                val m = Regex("^(.+?)\\s+in\\s+(\\d+)\\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)$").find(lower)!!
+                val task = m.groupValues[1].trim()
+                val num = m.groupValues[2].toLongOrNull() ?: return false
+                val unit = m.groupValues[3]
+                val delayMs = if (unit.startsWith("m")) num * 60_000L else num * 1000L
+                val r = Runnable { if (!stopRequested) handleUserText(task) }
+                scheduledRunnables.add(r)
+                main.postDelayed(r, delayMs)
+                val label = if (unit.startsWith("m")) "${num}m" else "${num}s"
+                speakAndMaybeListen("Got it, doing that in $label.")
+                return true
+            }
             lower == "go home" || lower == "home" -> {
                 agent?.goHome(); showActionTag("home"); return true
             }
@@ -821,33 +859,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             lower.contains("previous song") || lower.contains("last song") -> {
                 sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS); showActionTag("previous"); return true
             }
-                        lower == "cancel timers" || lower == "cancel scheduled" -> {
-                scheduledRunnables.forEach { main.removeCallbacks(it) }
-                scheduledRunnables.clear()
-                speakAndMaybeListen("Scheduled commands cancelled.")
-                return true
-            }
-            lower == "hang up" || lower == "end call" || lower == "end the call" -> {
-                endActiveCall()
-                showActionTag("ending call")
-                return true
-            }
-            Regex("^(.+?)\\s+in\\s+(\\d+)\\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)$").find(lower) != null -> {
-                val m = Regex("^(.+?)\\s+in\\s+(\\d+)\\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)$").find(lower)!!
-                val task = m.groupValues[1].trim()
-                val num = m.groupValues[2].toLongOrNull() ?: return false
-                val unit = m.groupValues[3]
-                val delayMs = if (unit.startsWith("m")) num * 60_000L else num * 1000L
-                val r = Runnable {
-                    if (!stopRequested) handleUserText(task)
-                }
-                scheduledRunnables.add(r)
-                main.postDelayed(r, delayMs)
-                val label = if (unit.startsWith("m")) "${num}m" else "${num}s"
-                speakAndMaybeListen("Got it, doing that in $label.")
-                return true
-            }
-
             lower.startsWith("search youtube for ") -> {
                 val q = original.substring(19).trim()
                 if (q.isNotEmpty()) { searchYouTube(q); showActionTag("youtube: $q"); return true }
@@ -1037,6 +1048,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             false
         }
     }
+
     private fun endActiveCall(): Boolean {
         return try {
             if (checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
@@ -1044,7 +1056,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                 @Suppress("DEPRECATION")
                 if (tm.endCall()) return true
             }
-            // Fallback: tap End Call button via Accessibility
             val agent = PhoneAgentService.instance ?: return false
             val screen = agent.readScreen()
             val match = Regex("\\[(\\d+)]\\s*.*?(end call|hang up|decline|end)", RegexOption.IGNORE_CASE).find(screen)
@@ -1128,6 +1139,12 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     val ok = placeCallNoConfirm(num)
                     history.add("Step $step: call($num) -> $ok")
                     if (ok) return "Calling now."
+                }
+                "end_call" -> {
+                    showActionTag("ending call")
+                    val ok = endActiveCall()
+                    history.add("Step $step: end_call -> $ok")
+                    if (ok) return "Call ended."
                 }
                 "open_app" -> {
                     val app = action.optString("app", "")
@@ -1228,221 +1245,4 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     val yPct = action.optDouble("y_pct", 50.0).toFloat()
                     showActionTag("tapping")
                     val ok = agent.tapPercent(xPct, yPct)
-                    history.add("Step $step: tap_xy($xPct,$yPct) -> $ok")
-                    Thread.sleep(550)
-                }
-                "long_press_xy" -> {
-                    val xPct = action.optDouble("x_pct", 50.0).toFloat()
-                    val yPct = action.optDouble("y_pct", 50.0).toFloat()
-                    showActionTag("holding")
-                    val ok = agent.longPressAt(xPct, yPct)
-                    history.add("Step $step: long_press_xy($xPct,$yPct) -> $ok")
-                    Thread.sleep(600)
-                }
-                "type" -> {
-                    val id = action.optInt("id", -1)
-                    val txt = action.optString("text", "")
-                    showActionTag("typing")
-                    val ok = agent.typeInto(id, txt)
-                    history.add("Step $step: type($id, '$txt') -> $ok")
-                    Thread.sleep(450)
-                }
-                "press_enter" -> {
-                    showActionTag("enter")
-                    agent.pressEnter()
-                    history.add("Step $step: press_enter")
-                    Thread.sleep(600)
-                }
-                "scroll", "swipe" -> {
-                    val dir = action.optString("direction", "down")
-                    showActionTag("scrolling $dir")
-                    agent.scroll(dir)
-                    history.add("Step $step: scroll($dir)")
-                    Thread.sleep(650)
-                }
-                "back" -> {
-                    showActionTag("back")
-                    agent.goBack()
-                    history.add("Step $step: back")
-                    Thread.sleep(500)
-                }
-                "home" -> {
-                    showActionTag("home")
-                    agent.goHome()
-                    history.add("Step $step: home")
-                    Thread.sleep(500)
-                }
-                "recents" -> {
-                    showActionTag("recents")
-                    agent.openRecents()
-                    history.add("Step $step: recents")
-                    Thread.sleep(600)
-                }
-                "notifications" -> {
-                    showActionTag("notifications")
-                    agent.openNotifications()
-                    history.add("Step $step: notifications")
-                    Thread.sleep(600)
-                }
-                "quick_settings" -> {
-                    showActionTag("quick settings")
-                    agent.openQuickSettings()
-                    history.add("Step $step: quick_settings")
-                    Thread.sleep(600)
-                }
-                "wait" -> {
-                    Thread.sleep(1000)
-                    history.add("Step $step: wait")
-                }
-                else -> history.add("Step $step: unknown action '$type'")
-            }
-        }
-        return "Hit my step limit before finishing."
-    }
-
-       private fun askAction(
-        apiKey: String,
-        goal: String,
-        screenText: String,
-        history: List<String>,
-        screenshotB64: String?
-    ): JSONObject? {
-        val histText = if (history.isEmpty()) "None" else history.takeLast(8).joinToString("\n")
-        val prompt = """
-            $COMPANION_PERSONA
-            You control an Android phone. Choose ONE next JSON action to complete the goal.
-
-            Goal: $goal
-            Recent history:
-            $histText
-
-            Current screen elements:
-            $screenText
-
-            Available actions (output ONLY one JSON object, no markdown):
-            - {"action":"open_app","app":"App Name"}
-            - {"action":"search_web","query":"..."}
-            - {"action":"search_youtube","query":"..."}
-            - {"action":"search_playstore","query":"..."}
-            - {"action":"search_music","query":"..."}
-            - {"action":"open_url","url":"https://..."}
-            - {"action":"maps_search","query":"..."}
-            - {"action":"maps_directions","query":"..."}
-            - {"action":"set_alarm","hour":7,"minute":30,"label":"Wake up"}
-            - {"action":"set_timer","seconds":300,"label":"Timer"}
-            - {"action":"call","number":"..."}   (do NOT confirm before calls)
-            - {"action":"tap","id":3}
-            - {"action":"long_press","id":3}
-            - {"action":"tap_xy","x_pct":50,"y_pct":50}
-            - {"action":"long_press_xy","x_pct":50,"y_pct":50}
-            - {"action":"type","id":4,"text":"hello"}
-            - {"action":"press_enter"}
-            - {"action":"scroll","direction":"up"|"down"|"left"|"right"}
-            - {"action":"back"} | {"action":"home"} | {"action":"recents"} | {"action":"notifications"} | {"action":"quick_settings"} | {"action":"wait"}
-            - {"action":"confirm","prompt":"Send this message?"}   (ONLY for deleting items or sending messages; NEVER for calls)
-            - {"action":"done","say":"Short casual confirmation"}
-            - {"action":"fail","say":"Short reason"}
-
-            If a previous step returned false or NOT FOUND, try a different element, scroll, or use tap_xy from the screenshot.
-        """.trimIndent()
-
-        val raw = callGemini(apiKey, prompt, screenshotB64)
-        return parseJson(raw)
-    }
-
-         private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
-        // Try local PC Ollama first for text/actions (no 429s, no daily caps)
-        val useOllama = prefs.getBoolean("use_ollama", true)
-        val ollamaIp = prefs.getString("ollama_ip", "")?.trim().orEmpty()
-        if (useOllama && ollamaIp.isNotEmpty() && imageB64.isNullOrEmpty()) {
-            val local = tryOllama(ollamaIp, prompt)
-            if (local != null) return local
-        }
-
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
-        val parts = JSONArray().put(JSONObject().put("text", prompt))
-        if (!imageB64.isNullOrEmpty()) {
-            parts.put(JSONObject().apply {
-                put("inlineData", JSONObject().apply {
-                    put("mimeType", "image/jpeg")
-                    put("data", imageB64)
-                })
-            })
-        }
-
-        val body = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            put("generationConfig", JSONObject().put("temperature", 0.2))
-        }
-
-        var lastCode = 0
-        for (attempt in 1..3) {
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10000
-                readTimeout = 20000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-            lastCode = conn.responseCode
-            val stream = if (lastCode in 200..299) conn.inputStream else conn.errorStream
-            val resp = BufferedReader(InputStreamReader(stream)).use { it.readText() }
-            if (lastCode in 200..299) {
-                val json = JSONObject(resp)
-                return json.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-            }
-            if (lastCode == 429 && attempt < 3) {
-          
-                Thread.sleep(4000L * attempt)
-                continue
-            }
-            break
-        }
-        throw RuntimeException("API $lastCode")
-    }
-
-    private fun tryOllama(ip: String, prompt: String): String? {
-        return try {
-            val url = URL("http://$ip:11434/api/generate")
-            val body = JSONObject().apply {
-                put("model", "qwen2.5:3b")
-                put("prompt", prompt)
-                put("stream", false)
-                put("options", JSONObject().put("temperature", 0.2))
-            }
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 2500
-                readTimeout = 25000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-            if (conn.responseCode !in 200..299) return null
-            val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-            JSONObject(resp).optString("response").takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-
-    private fun parseJson(raw: String): JSONObject? {
-        return try {
-            val start = raw.indexOf('{')
-            val end = raw.lastIndexOf('}')
-            if (start == -1 || end <= start) return null
-            JSONObject(raw.substring(start, end + 1))
-        } catch (_: Exception) {
-            null
-        }
-
-}
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-}
+                    history.
