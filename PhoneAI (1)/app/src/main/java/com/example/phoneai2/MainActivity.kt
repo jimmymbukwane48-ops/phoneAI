@@ -268,4 +268,9 @@ class MainActivity : AppCompatActivity() {
         background = cardBg("#1E1E2E", "#313244")
     }
 
-    private fun card
+       private fun cardBg(fillHex: String, strokeHex: String): GradientDrawable = GradientDrawable().apply {
+        setColor(Color.parseColor(fillHex))
+        cornerRadius = dp(14).toFloat()
+        setStroke(dp(1), Color.parseColor(strokeHex))
+    }
+ 
