@@ -261,16 +261,98 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun yn(v: Boolean): String = if (v) "ON" else "OFF"
-
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(14), dp(16), dp(14))
         background = cardBg("#1E1E2E", "#313244")
     }
 
-       private fun cardBg(fillHex: String, strokeHex: String): GradientDrawable = GradientDrawable().apply {
+    private fun cardBg(fillHex: String, strokeHex: String): GradientDrawable = GradientDrawable().apply {
         setColor(Color.parseColor(fillHex))
         cornerRadius = dp(14).toFloat()
         setStroke(dp(1), Color.parseColor(strokeHex))
     }
- 
+
+    private fun sectionLabel(title: String): TextView = TextView(this).apply {
+        text = title
+        textSize = 15f
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        setTextColor(Color.parseColor("#CDD6F4"))
+        setPadding(0, 0, 0, dp(8))
+    }
+
+    private fun makeButton(label: String, bgHex: String, textHex: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(Color.parseColor(textHex))
+            background = cardBg(bgHex, bgHex)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeSwitchRow(label: String, prefKey: String, defaultValue: Boolean): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val tv = TextView(this).apply {
+            text = label
+            textSize = 14f
+            setTextColor(Color.parseColor("#CDD6F4"))
+        }
+        val sw = Switch(this).apply {
+            isChecked = prefs.getBoolean(prefKey, defaultValue)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(prefKey, checked).apply()
+            }
+        }
+        row.addView(tv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(sw)
+        return row
+    }
+
+    private fun makeSliderRow(label: String, prefKey: String, defaultValue: Float, minVal: Float, maxVal: Float): LinearLayout {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        val current = prefs.getFloat(prefKey, defaultValue)
+        val tv = TextView(this).apply {
+            text = "$label: ${"%.2f".format(current)}x"
+            textSize = 13f
+            setTextColor(Color.parseColor("#BAC2DE"))
+        }
+        val sb = SeekBar(this).apply {
+            max = 100
+            progress = (((current - minVal) / (maxVal - minVal)) * 100f).toInt().coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val v = minVal + (maxVal - minVal) * (progress / 100f)
+                    tv.text = "$label: ${"%.2f".format(v)}x"
+                    if (fromUser) prefs.edit().putFloat(prefKey, v).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        wrap.addView(tv)
+        wrap.addView(sb)
+        return wrap
+    }
+
+    private fun matchMarginBottom(dpBottom: Int): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(dpBottom)
+        }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}
+
+    
