@@ -1397,7 +1397,88 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
             break
         }
         throw RuntimeException("API $lastCode")
+    }    private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
+        // Try local PC Ollama first for text/actions (no 429s, no daily caps)
+        val useOllama = prefs.getBoolean("use_ollama", true)
+        val ollamaIp = prefs.getString("ollama_ip", "")?.trim().orEmpty()
+        if (useOllama && ollamaIp.isNotEmpty() && imageB64.isNullOrEmpty()) {
+            val local = tryOllama(ollamaIp, prompt)
+            if (local != null) return local
+        }
+
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (!imageB64.isNullOrEmpty()) {
+            parts.put(JSONObject().apply {
+                put("inlineData", JSONObject().apply {
+                    put("mimeType", "image/jpeg")
+                    put("data", imageB64)
+                })
+            })
+        }
+
+        val body = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put("generationConfig", JSONObject().put("temperature", 0.2))
+        }
+
+        var lastCode = 0
+        for (attempt in 1..3) {
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            lastCode = conn.responseCode
+            val stream = if (lastCode in 200..299) conn.inputStream else conn.errorStream
+            val resp = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+            if (lastCode in 200..299) {
+                val json = JSONObject(resp)
+                return json.getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+            }
+            if (lastCode == 429 && attempt < 3) {
+                showActionTag("cooling down...")
+                Thread.sleep(4000L * attempt)
+                continue
+            }
+            break
+        }
+        throw RuntimeException("API $lastCode")
     }
+
+    private fun tryOllama(ip: String, prompt: String): String? {
+        return try {
+            val url = URL("http://$ip:11434/api/generate")
+            val body = JSONObject().apply {
+                put("model", "qwen2.5:3b")
+                put("prompt", prompt)
+                put("stream", false)
+                put("options", JSONObject().put("temperature", 0.2))
+            }
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 2500
+                readTimeout = 25000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            if (conn.responseCode !in 200..299) return null
+            val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            JSONObject(resp).optString("response").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
 
     private fun parseJson(raw: String): JSONObject? {
         return try {
@@ -1408,7 +1489,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {
             null
         }
-    }
 
+}
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
