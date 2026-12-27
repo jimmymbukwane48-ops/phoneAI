@@ -1398,7 +1398,8 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
                     .getString("text")
             }
             if (lastCode == 429 && attempt < 3) {
-                showActionTag("cooling down...")
+           showActionTag("cooling down...")
+
                 Thread.sleep(4000L * attempt)
                 continue
             }
