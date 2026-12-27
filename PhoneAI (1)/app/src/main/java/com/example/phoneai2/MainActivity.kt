@@ -84,7 +84,9 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString("api_key", k).apply()
             toast(if (k.isEmpty()) "API key cleared" else "API key saved")
             refreshStatus()
-            
+        })
+        root.addView(keyCard, matchMarginBottom(14))
+
         val ollamaCard = makeCard()
         ollamaCard.addView(sectionLabel("Local PC Brain (Ollama)"))
         ollamaCard.addView(makeSwitchRow("Use Ollama first (fallback to Gemini)", "use_ollama", true))
@@ -115,28 +117,32 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }, matchMarginBottom(8))
         setupCard.addView(makeButton("2. Allow Draw Over Apps", "#313244", "#CDD6F4") {
-            val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:\$packageName"))
             startActivity(i)
         }, matchMarginBottom(8))
         setupCard.addView(makeButton("3. Allow Microphone & Calling", "#313244", "#CDD6F4") {
-        setupCard.addView(makeButton("4. Allow Notification Access", "#313244", "#CDD6F4") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        })
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE)
+            val perms = mutableListOf(
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.CALL_PHONE,
+                Manifest.permission.ANSWER_PHONE_CALLS
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS)
             }
             ActivityCompat.requestPermissions(this, perms.toTypedArray(), 42)
+        }, matchMarginBottom(8))
+        setupCard.addView(makeButton("4. Allow Notification Access", "#313244", "#CDD6F4") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         root.addView(setupCard, matchMarginBottom(14))
 
         val toggleCard = makeCard()
         toggleCard.addView(sectionLabel("Aries Settings"))
-        toggleCard.addView(makeSwitchRow("Voice Replies (Aoede + fallback)", "voice_enabled", true))
+        toggleCard.addView(makeSwitchRow("Voice Replies (Zephyr + fallback)", "voice_enabled", true))
         toggleCard.addView(makeSwitchRow("Smart Vision (Auto Screenshot)", "vision_enabled", true))
         toggleCard.addView(makeSwitchRow("Idle Wake Word (\"Aries\")", "idle_listen", true))
-        root.addView(toggleCard, matchMarginBottom(14))
         toggleCard.addView(makeSwitchRow("Read Notifications Aloud", "read_notifs", true))
+        root.addView(toggleCard, matchMarginBottom(14))
 
         val voiceCard = makeCard()
         voiceCard.addView(sectionLabel("Fallback Local Voice"))
@@ -224,7 +230,7 @@ class MainActivity : AppCompatActivity() {
     private fun startAries() {
         if (!Settings.canDrawOverlays(this)) {
             toast("Allow Draw Over Apps first")
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:\$packageName")))
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -246,7 +252,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText.text =
             "Running: ${yn(running)}  •  Key: ${yn(key)}\n" +
-            "Accessibility: ${yn(acc)}  •  Overlay: ${yn(overlay)}  •  Mic: ${yn(mic)}"
+            "Accessibility: \${yn(acc)}  •  Overlay: ${yn(overlay)}  •  Mic: ${yn(mic)}"
     }
 
     private fun refreshMemories() {
@@ -262,90 +268,4 @@ class MainActivity : AppCompatActivity() {
         background = cardBg("#1E1E2E", "#313244")
     }
 
-    private fun cardBg(fillHex: String, strokeHex: String): GradientDrawable = GradientDrawable().apply {
-        setColor(Color.parseColor(fillHex))
-        cornerRadius = dp(14).toFloat()
-        setStroke(dp(1), Color.parseColor(strokeHex))
-    }
-
-    private fun sectionLabel(title: String): TextView = TextView(this).apply {
-        text = title
-        textSize = 15f
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-        setTextColor(Color.parseColor("#CDD6F4"))
-        setPadding(0, 0, 0, dp(8))
-    }
-
-    private fun makeButton(label: String, bgHex: String, textHex: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 14f
-            setTextColor(Color.parseColor(textHex))
-            background = cardBg(bgHex, bgHex)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
-
-    private fun makeSwitchRow(label: String, prefKey: String, defaultValue: Boolean): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        val tv = TextView(this).apply {
-            text = label
-            textSize = 14f
-            setTextColor(Color.parseColor("#CDD6F4"))
-        }
-        val sw = Switch(this).apply {
-            isChecked = prefs.getBoolean(prefKey, defaultValue)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(prefKey, checked).apply()
-            }
-        }
-        row.addView(tv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(sw)
-        return row
-    }
-
-    private fun makeSliderRow(label: String, prefKey: String, defaultValue: Float, minVal: Float, maxVal: Float): LinearLayout {
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
-        }
-        val current = prefs.getFloat(prefKey, defaultValue)
-        val tv = TextView(this).apply {
-            text = "$label: ${"%.2f".format(current)}x"
-            textSize = 13f
-            setTextColor(Color.parseColor("#BAC2DE"))
-        }
-        val sb = SeekBar(this).apply {
-            max = 100
-            progress = (((current - minVal) / (maxVal - minVal)) * 100f).toInt().coerceIn(0, 100)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val v = minVal + (maxVal - minVal) * (progress / 100f)
-                    tv.text = "$label: ${"%.2f".format(v)}x"
-                    if (fromUser) prefs.edit().putFloat(prefKey, v).apply()
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        wrap.addView(tv)
-        wrap.addView(sb)
-        return wrap
-    }
-
-    private fun matchMarginBottom(dpBottom: Int): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(dpBottom)
-        }
-
-    private fun toast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-}
+    private fun card
