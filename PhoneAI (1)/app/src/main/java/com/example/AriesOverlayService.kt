@@ -106,7 +106,7 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
     private var typewriterRunnable: Runnable? = null
     
     private val recentChat = ArrayList<String>()
-    private val scheduledRunnables = ArreyList<runnable>()
+ private val scheduledRunnables = ArrayList<Runnable>()
     private val wakeRegex = Pattern.compile("\\b(aries|eris|airys|area)\\b", Pattern.CASE_INSENSITIVE)
 
     override fun onCreate() {
@@ -1350,53 +1350,6 @@ class AriesOverlayService : Service(), TextToSpeech.OnInitListener {
         return parseJson(raw)
     }
 
-    private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
-        val parts = JSONArray().put(JSONObject().put("text", prompt))
-        if (!imageB64.isNullOrEmpty()) {
-            parts.put(JSONObject().apply {
-                put("inlineData", JSONObject().apply {
-                    put("mimeType", "image/jpeg")
-                    put("data", imageB64)
-                })
-            })
-        }
-
-        val body = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            put("generationConfig", JSONObject().put("temperature", 0.2))
-        }
-
-        var lastCode = 0
-        for (attempt in 1..3) {
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10000
-                readTimeout = 20000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-            lastCode = conn.responseCode
-            val stream = if (lastCode in 200..299) conn.inputStream else conn.errorStream
-            val resp = BufferedReader(InputStreamReader(stream)).use { it.readText() }
-            if (lastCode in 200..299) {
-                val json = JSONObject(resp)
-                return json.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-            }
-            if (lastCode == 429 && attempt < 3) {
-                showActionTag("cooling down...")
-                Thread.sleep(4000L * attempt)
-                continue
-            }
-            break
-        }
-        throw RuntimeException("API $lastCode")
     }    private fun callGemini(apiKey: String, prompt: String, imageB64: String?): String {
         // Try local PC Ollama first for text/actions (no 429s, no daily caps)
         val useOllama = prefs.getBoolean("use_ollama", true)
